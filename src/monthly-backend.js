@@ -27,15 +27,43 @@ function combine(drafts={},months=[]){
  return all.sort((a,b)=>b.month.localeCompare(a.month)||(a.excelRow||0)-(b.excelRow||0));
 }
 
-module.exports=function registerMonthly({ipcMain,dialog,mainWindow,dataDir,queueWrite}){
+module.exports=function registerMonthly({ipcMain,dialog,shell,mainWindow,dataDir,queueWrite}){
  const folder=()=>path.join(dataDir(),'monthly-reports');
+ const settingPath=()=>path.join(folder(),'settings.json');
  const draftPath=()=>path.join(folder(),'drafts.json');
- // Both reports write distinct worksheets in the same connected Weekly Reports workbook.
- const workbook=()=>readJson(path.join(dataDir(),'weekly-reports','settings.json'),{}).workbookPath||'';
- ipcMain.handle('monthly:info',async()=>{
-  const file=workbook();if(!file)return {connected:false};if(!fs.existsSync(file))return {connected:false,missingWorkbook:true,workbookPath:file};
-  try{const data=await excel.inspect(file);return {connected:true,workbookPath:file,latest:data.latest,count:data.months.length,duplicateMonths:data.duplicateMonths||{}};}
-  catch(e){return {connected:false,workbookPath:file,error:e.message};}
+ // Monthly Reports can connect its own workbook, or share the Weekly Reports workbook by default.
+ const workbookMeta=()=>{
+  const own=readJson(settingPath(),null);
+  if(own&&typeof own.workbookPath==='string'&&own.workbookPath.trim()){
+   return {workbookPath:own.workbookPath.trim(),sharedWithWeekly:false};
+  }
+  const shared=readJson(path.join(dataDir(),'weekly-reports','settings.json'),{}).workbookPath||'';
+  return {workbookPath:shared,sharedWithWeekly:true};
+ };
+ const workbook=()=>workbookMeta().workbookPath;
+ async function info(){
+  const {workbookPath:file,sharedWithWeekly}=workbookMeta();
+  if(!file)return {connected:false,sharedWithWeekly};
+  if(!fs.existsSync(file))return {connected:false,missingWorkbook:true,workbookPath:file,sharedWithWeekly};
+  try{const data=await excel.inspect(file);return {connected:true,workbookPath:file,latest:data.latest,count:data.months.length,duplicateMonths:data.duplicateMonths||{},sharedWithWeekly};}
+  catch(e){return {connected:false,workbookPath:file,invalidWorkbook:true,error:e.message,sharedWithWeekly};}
+ }
+ ipcMain.handle('monthly:info',info);
+ ipcMain.handle('monthly:connect',()=>queueWrite(async()=>{
+  const answer=await dialog.showOpenDialog(mainWindow(),{title:'Select Monthly Reports workbook',properties:['openFile'],filters:[{name:'Excel workbooks',extensions:['xls','xlsx']}]});
+  if(answer.canceled||!answer.filePaths[0])return null;
+  const file=answer.filePaths[0];
+  const data=await excel.inspect(file);
+  await writeJson(settingPath(),{workbookPath:file,connectedAt:new Date().toISOString()});
+  return {connected:true,workbookPath:file,latest:data.latest,count:data.months.length,duplicateMonths:data.duplicateMonths||{},sharedWithWeekly:false};
+ }));
+ ipcMain.handle('monthly:use-weekly',()=>queueWrite(async()=>{
+  try{await fsp.unlink(settingPath());}catch(e){if(e.code!=='ENOENT')throw e;}
+  return info();
+ }));
+ ipcMain.handle('monthly:open-workbook',async()=>{
+  const file=workbook();if(!file||!fs.existsSync(file))throw new Error('Connect a Monthly Reports or Weekly Reports Excel workbook first.');
+  const result=await shell.openPath(file);if(result)throw new Error(result);return true;
  });
  ipcMain.handle('monthly:list',async()=>{
   let records=[],error=null;const file=workbook();

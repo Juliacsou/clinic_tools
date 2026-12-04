@@ -71,30 +71,68 @@
     UX.page = 'settings';
     appEl.innerHTML = `<div class="settings">
       <section><h2>Excel connections</h2><p class="lead">Choose the spreadsheet each tool reads and writes. Existing records are preserved; The app retains the v2.24 migration for follow-up columns to the selected cancellation workbook after backup. Close Excel before upgrading.</p>
+        <div id="setReferral" class="set-card"><span class="muted">Loading Referral Follow-Up…</span></div>
+        <div id="setSetup" class="set-card"><span class="muted">Loading New Patient Setup…</span></div>
+        <div id="setIncomplete" class="set-card"><span class="muted">Loading Schedule Incomplete…</span></div>
         <div id="setPayment" class="set-card"><span class="muted">Loading Payment Tracking…</span></div>
         <div id="setCancel" class="set-card"><span class="muted">Loading Exam Cancelations…</span></div>
         <div id="setWaitlist" class="set-card"><span class="muted">Loading Waitlist…</span></div>
+        <div id="setOpenings" class="set-card"><span class="muted">Loading Waitlist Openings…</span></div>
         <div id="setWeekly" class="set-card"><span class="muted">Loading Weekly Reports…</span></div>
+        <div id="setMonthly" class="set-card"><span class="muted">Loading Monthly Reports…</span></div>
       </section>
-      <section><h2>Workbooks managed by the app</h2><p class="lead">These live in the app’s data folder. Open them in Excel if you need to look at the raw rows.</p>
-        <div class="set-rows">
-          <div class="set-row"><div><div class="set-name">New Patient Setup</div><div class="set-sub">Setup checklist and Initial Contact data</div></div><button type="button" class="btn btn-sm" data-open="setup">${ico('external', 'sm')}Open in Excel</button></div>
-          <div class="set-row"><div><div class="set-name">Schedule Incomplete</div><div class="set-sub">Calls that did not finish scheduling</div></div><button type="button" class="btn btn-sm" data-open="incomplete">${ico('external', 'sm')}Open in Excel</button></div>
-          <div class="set-row"><div><div class="set-name">Waitlist openings</div><div class="set-sub">Doctor openings shown beside the waitlist</div></div><button type="button" class="btn btn-sm" data-open="openings">${ico('external', 'sm')}Open in Excel</button></div>
-        </div></section>
       <section><h2>Data folder</h2><p class="lead">Choose where Clinic Tools stores its records. Existing data will not be deleted.</p>
         <div class="set-card"><div class="set-meta" style="grid-template-columns:1fr"><div><span>Location</span><strong id="setDataPath">…</strong></div></div><div class="set-actions"><button type="button" class="btn btn-sm" id="copyDataPath">${ico('copy', 'sm')}Copy path</button><button type="button" class="btn btn-primary btn-sm" id="chooseDataPath">Change data folder</button></div></div></section>
     </div>`;
 
     const meta = (path, a, b) => `<div class="set-meta"><div><span>File</span><strong title="${esc(path)}">${esc(path || 'Not selected')}</strong></div>${a ? `<div><span>${esc(a[0])}</span><strong>${esc(a[1])}</strong></div>` : ''}${b ? `<div><span>${esc(b[0])}</span><strong>${esc(b[1])}</strong></div>` : ''}</div>`;
 
-    const monthly = async (hostId, title, sub, getInfo, choose, connect, simulate, need, builtinOk = false) => {
+    const managedCard = async (hostId, title, sub, getInfo, choose, useDefault, openExcel) => {
+      const host = document.getElementById(hostId);
+      let info = null, err = '';
+      try { info = await getInfo(); } catch (e) { err = errorMessage(e); }
+      const connected = !!(info && info.connected);
+      const usingDefault = !!(info && info.usingDefault);
+      const statusChip = connected
+        ? (usingDefault ? chip('Built-in workbook', 'mute') : chip('Connected', 'ok'))
+        : chip('Needs attention', 'bad');
+      const analysis = info && info.analysis;
+      const canOpen = !!(info && info.workbookPath && !info.missingWorkbook);
+      host.innerHTML = `<div class="set-head"><div><div class="set-name">${esc(title)}</div><div class="set-sub">${esc(sub)}</div></div>${statusChip}</div>
+        ${meta(info && info.workbookPath, analysis ? ['Worksheet', analysis.worksheet] : null, analysis ? ['Fields matched', `${analysis.matched} of ${analysis.total}`] : null)}
+        ${(err || (info && info.error)) ? `<div class="banner bad">${esc(err || info.error)}</div>` : ''}
+        <div class="set-actions"><button type="button" class="btn btn-primary btn-sm" data-act="change">Choose Excel file</button>${canOpen ? `<button type="button" class="btn btn-sm" data-act="open">${ico('external', 'sm')}Open in Excel</button>` : ''}${!usingDefault ? '<button type="button" class="btn btn-sm" data-act="default">Use built-in workbook</button>' : ''}</div>`;
+      const change = host.querySelector('[data-act="change"]');
+      if (change) change.onclick = async () => {
+        try {
+          const res = await choose();
+          if (res) { showToast(`${title} connected.`); renderSettings(); }
+        } catch (e) { showToast(errorMessage(e), 'error'); }
+      };
+      const openBtn = host.querySelector('[data-act="open"]');
+      if (openBtn) openBtn.onclick = () => openExcel().catch((e) => showToast(errorMessage(e), 'error'));
+      const defBtn = host.querySelector('[data-act="default"]');
+      if (defBtn) defBtn.onclick = async () => {
+        try { await useDefault(); showToast(`${title} switched to the built-in workbook.`); renderSettings(); }
+        catch (e) { showToast(errorMessage(e), 'error'); }
+      };
+    };
+
+    managedCard('setReferral', 'Referral Follow-Up', 'Referral follow-up workbook (.xlsx)', () => api().getReferralInfo(), () => api().chooseReferralWorkbook(), () => api().useDefaultReferralWorkbook(), () => api().openReferralWorkbook());
+    managedCard('setSetup', 'New Patient Setup', 'Setup checklist and Initial Contact workbook (.xlsx)', () => api().getSetupInfo(), () => api().chooseSetupWorkbook(), () => api().useDefaultSetupWorkbook(), () => api().openSetupWorkbook());
+    managedCard('setIncomplete', 'Schedule Incomplete', 'Calls that did not finish scheduling (.xlsx)', () => api().getIncompleteInfo(), () => api().chooseIncompleteWorkbook(), () => api().useDefaultIncompleteWorkbook(), () => api().openIncompleteWorkbook());
+
+    const monthly = async (hostId, title, sub, getInfo, choose, connect, simulate, openExcel, need, builtinOk = false) => {
       const host = document.getElementById(hostId);
       let info;
-      try { info = await getInfo(); } catch (e) { host.innerHTML = `<div class="set-head"><div><div class="set-name">${esc(title)}</div><div class="set-sub">${esc(sub)}</div></div>${chip('Needs attention', 'bad')}</div><div class="banner bad">${esc(errorMessage(e))}</div><div class="set-actions"><button type="button" class="btn btn-primary btn-sm" data-act="change">Choose Excel file</button></div>`; wire(); return; }
+      try { info = await getInfo(); } catch (e) {
+        host.innerHTML = `<div class="set-head"><div><div class="set-name">${esc(title)}</div><div class="set-sub">${esc(sub)}</div></div>${chip('Needs attention', 'bad')}</div><div class="banner bad">${esc(errorMessage(e))}</div><div class="set-actions"><button type="button" class="btn btn-primary btn-sm" data-act="change">Choose Excel file</button><button type="button" class="btn btn-sm" data-act="sim">Use ${builtinOk ? 'built-in' : 'practice'} workbook</button></div>`;
+        wire();
+        return;
+      }
       host.innerHTML = `<div class="set-head"><div><div class="set-name">${esc(title)}</div><div class="set-sub">${esc(sub)}</div></div>${info.usingSimulation ? (builtinOk ? chip('Built-in workbook', 'mute') : chip('Practice workbook', 'warn')) : chip('Connected', 'ok')}</div>
         ${meta(info.workbookPath, ['Worksheet', info.analysis.worksheet], ['Fields matched', `${Object.keys(info.analysis.mapping || {}).length} of ${need}`])}
-        <div class="set-actions"><button type="button" class="btn btn-primary btn-sm" data-act="change">Choose Excel file</button>${info.usingSimulation ? '' : `<button type="button" class="btn btn-sm" data-act="sim">Use ${builtinOk ? 'built-in' : 'practice'} workbook</button>`}</div>`;
+        <div class="set-actions"><button type="button" class="btn btn-primary btn-sm" data-act="change">Choose Excel file</button>${info.workbookPath ? `<button type="button" class="btn btn-sm" data-act="open">${ico('external', 'sm')}Open in Excel</button>` : ''}${info.usingSimulation ? '' : `<button type="button" class="btn btn-sm" data-act="sim">Use ${builtinOk ? 'built-in' : 'practice'} workbook</button>`}</div>`;
       wire();
       function wire() {
         const change = host.querySelector('[data-act="change"]');
@@ -105,12 +143,14 @@
             await connect(chosen.filePath); showToast(`${title} connected.`); renderSettings();
           } catch (e) { showToast(errorMessage(e), 'error'); }
         };
+        const openBtn = host.querySelector('[data-act="open"]');
+        if (openBtn) openBtn.onclick = () => openExcel().catch((e) => showToast(errorMessage(e), 'error'));
         const sim = host.querySelector('[data-act="sim"]');
-        if (sim) sim.onclick = async () => { try { await simulate(); showToast('Switched to the practice workbook.'); renderSettings(); } catch (e) { showToast(errorMessage(e), 'error'); } };
+        if (sim) sim.onclick = async () => { try { await simulate(); showToast(`Switched to the ${builtinOk ? 'built-in' : 'practice'} workbook.`); renderSettings(); } catch (e) { showToast(errorMessage(e), 'error'); } };
       }
     };
-    monthly('setPayment', 'Payment Tracking', 'Monthly deposit workbook', () => api().getInitialInfo(), () => api().chooseInitialWorkbook(), (p) => api().connectInitialWorkbook(p), () => api().useSimulationWorkbook(), 9);
-    monthly('setCancel', 'Exam Cancelations', 'Monthly cancelation workbook', () => api().getCancellationInfo(), () => api().chooseCancellationWorkbook(), (p) => api().connectCancellationWorkbook(p), () => api().useCancellationSimulation(), 14, true);
+    monthly('setPayment', 'Payment Tracking', 'Monthly deposit workbook (.xlsx)', () => api().getInitialInfo(), () => api().chooseInitialWorkbook(), (p) => api().connectInitialWorkbook(p), () => api().useSimulationWorkbook(), () => api().openInitialWorkbook(), 9);
+    monthly('setCancel', 'Exam Cancelations', 'Monthly cancelation workbook (.xlsx)', () => api().getCancellationInfo(), () => api().chooseCancellationWorkbook(), (p) => api().connectCancellationWorkbook(p), () => api().useCancellationSimulation(), () => api().openCancellationWorkbook(), 14, true);
 
     (async () => {
       const host = document.getElementById('setWaitlist');
@@ -125,21 +165,41 @@
       const o = $('#wlOpen'); if (o) o.onclick = () => api().openWaitlistWorkbook().catch((e) => showToast(errorMessage(e), 'error'));
     })();
 
+    managedCard('setOpenings', 'Waitlist Openings', 'Doctor openings shown beside the waitlist (.xlsx)', () => api().getOpeningsInfo(), () => api().chooseOpeningsWorkbook(), () => api().useDefaultOpeningsWorkbook(), () => api().openOpeningsWorkbook());
+
     (async () => {
       const el = $('#setWeekly');
       try {
         const x = await api().getWeeklyInfo();
-        el.innerHTML = `<div class="set-head"><div><div class="set-name">Weekly Reports</div><div class="set-sub">Weekly clinic activity report (.xls or .xlsx)</div></div>${x.connected ? chip('Connected', 'ok') : chip('Not connected', 'warn')}</div>
+        el.innerHTML = `<div class="set-head"><div><div class="set-name">Weekly Reports</div><div class="set-sub">Weekly clinic activity report (.xls or .xlsx)</div></div>${x.connected ? chip('Connected', 'ok') : (x.workbookPath ? chip('Needs attention', 'bad') : chip('Not connected', 'warn'))}</div>
           ${meta(x.workbookPath || '', x.connected ? ['Last week', x.lastWeek || '—'] : null)}
           ${x.invalidWorkbook ? `<div class="banner bad">${esc(x.error || 'Could not open the Excel file.')}</div>` : ''}
           ${x.missingWorkbook ? '<div class="banner warn">The previously selected workbook could not be found.</div>' : ''}
-          <div class="set-actions"><button type="button" class="btn btn-primary btn-sm" id="setWeeklyChoose">${x.connected ? 'Change Excel file' : 'Choose Excel file'}</button></div>`;
+          <div class="set-actions"><button type="button" class="btn btn-primary btn-sm" id="setWeeklyChoose">${x.connected ? 'Change Excel file' : 'Choose Excel file'}</button>${x.connected ? `<button type="button" class="btn btn-sm" id="setWeeklyOpen">${ico('external', 'sm')}Open in Excel</button>` : ''}</div>`;
         $('#setWeeklyChoose').onclick = async () => {try{const v=await api().connectWeeklyWorkbook();if(v){showToast('Weekly Reports workbook connected.');renderSettings();}}catch(e){showToast(errorMessage(e),'error');}};
+        const wo = $('#setWeeklyOpen'); if (wo) wo.onclick = () => api().openWeeklyWorkbook().catch((e) => showToast(errorMessage(e), 'error'));
       } catch(e) {el.innerHTML = `<div class="set-name">Weekly Reports</div><div class="banner bad">${esc(errorMessage(e))}</div><button class="btn btn-sm" id="setWeeklyRetry">Retry</button>`;$('#setWeeklyRetry').onclick = renderSettings;}
     })();
 
-    const openers = { setup: () => api().openSetupWorkbook(), incomplete: () => api().openIncompleteWorkbook(), openings: () => api().openOpeningsWorkbook() };
-    $$('[data-open]').forEach((b) => { b.onclick = () => openers[b.dataset.open]().catch((e) => showToast(errorMessage(e), 'error')); });
+    (async () => {
+      const el = $('#setMonthly');
+      try {
+        const x = await api().getMonthlyInfo();
+        const shared = x.sharedWithWeekly !== false;
+        const badge = x.connected
+          ? (shared ? chip('Shared with Weekly', 'info') : chip('Connected', 'ok'))
+          : (x.workbookPath ? chip('Needs attention', 'bad') : chip('Not connected', 'warn'));
+        el.innerHTML = `<div class="set-head"><div><div class="set-name">Monthly Reports</div><div class="set-sub">Monthly clinic activity report (.xls or .xlsx — shares Weekly Reports by default)</div></div>${badge}</div>
+          ${meta(x.workbookPath || '', x.connected ? ['Last month', x.latest || '—'] : null, x.workbookPath ? ['Connection', shared ? 'Shared with Weekly Reports' : 'Custom workbook'] : null)}
+          ${x.invalidWorkbook || (x.error && !x.missingWorkbook) ? `<div class="banner bad">${esc(x.error || 'Could not open the Excel file.')}</div>` : ''}
+          ${x.missingWorkbook ? '<div class="banner warn">The previously selected workbook could not be found.</div>' : ''}
+          <div class="set-actions"><button type="button" class="btn btn-primary btn-sm" id="setMonthlyChoose">${x.connected && !shared ? 'Change Excel file' : 'Choose Excel file'}</button>${x.connected ? `<button type="button" class="btn btn-sm" id="setMonthlyOpen">${ico('external', 'sm')}Open in Excel</button>` : ''}${!shared ? '<button type="button" class="btn btn-sm" id="setMonthlyShared">Use Weekly Reports workbook</button>' : ''}</div>`;
+        $('#setMonthlyChoose').onclick = async () => { try { const v = await api().connectMonthlyWorkbook(); if (v) { showToast('Monthly Reports workbook connected.'); renderSettings(); } } catch (e) { showToast(errorMessage(e), 'error'); } };
+        const mo = $('#setMonthlyOpen'); if (mo) mo.onclick = () => api().openMonthlyWorkbook().catch((e) => showToast(errorMessage(e), 'error'));
+        const ms = $('#setMonthlyShared'); if (ms) ms.onclick = async () => { try { await api().useWeeklyForMonthlyWorkbook(); showToast('Monthly Reports now shares the Weekly Reports workbook.'); renderSettings(); } catch (e) { showToast(errorMessage(e), 'error'); } };
+      } catch (e) { el.innerHTML = `<div class="set-name">Monthly Reports</div><div class="banner bad">${esc(errorMessage(e))}</div><button class="btn btn-sm" id="setMonthlyRetry">Retry</button>`; $('#setMonthlyRetry').onclick = renderSettings; }
+    })();
+
     api().getDataLocation().then((p) => { const el = $('#setDataPath'); if (el) el.textContent = p; $('#copyDataPath').onclick = () => copyToClipboard(p, 'Folder path'); const choose=$('#chooseDataPath'); if(choose)choose.onclick=async()=>{ try { const result=await api().chooseDataLocation(); if(result){showToast('Data folder updated. Original files were preserved.');renderSettings();} } catch(e){showToast(errorMessage(e),'error');} }; }).catch(() => { const el = $('#setDataPath'); if (el) el.textContent = 'Unavailable'; });
   }
 
@@ -152,8 +212,8 @@
   async function renderReferralHome() {
     setHeader('Referral Follow-Up', '+ New Referral', () => window.renderReferralForm());
     loading('Loading referrals…');
-    let recs;
-    try { recs = await api().listReferrals(); } catch (e) { fatal(e, renderReferralHome); return; }
+    let recs, refInfo = null;
+    try { [recs, refInfo] = await Promise.all([api().listReferrals(), api().getReferralInfo?.().catch(() => null)]); } catch (e) { fatal(e, renderReferralHome); return; }
     const cPatient = { key: 'patient', label: 'Patient', sort: (r) => String(r['Patient Name'] || '').toLowerCase(), html: (r) => `<div class="cell-main">${esc(r['Patient Name'])}${isAmbPill(r['Amblyopia/Strabismus'])}</div><div class="sub">${esc([r['Age'] ? `${r['Age']} yrs` : '', r['Grade'] ? `Grade ${r['Grade']}` : ''].filter(Boolean).join(' · '))}</div>` };
     const cBy = (pri) => ({ key: 'by', label: 'Referred by', p: pri, sort: (r) => String(r['Referring Doctor'] || '').toLowerCase(), html: (r) => `<div>${dash(r['Referring Doctor'])}</div><div class="sub clip" title="${esc(r['Office Name'] || '')}">${esc(r['Office Name'] || '')}</div>` });
     const cEval = { key: 'eval', label: 'Evaluation', p: 3, html: (r) => `<div class="clip" title="${esc(r['Recommended Evaluation'] || '')}">${dash(r['Recommended Evaluation'])}</div>` };
@@ -177,8 +237,10 @@
       defaultSort: (tab) => (tab === 'active' ? { key: 'waiting', dir: 'desc' } : tab === 'thanks' ? { key: 'drcall', dir: 'desc' } : { key: 'last', dir: 'desc' }),
       columns: [cPatient, cBy(2), cEval, cAttempts, cLast(0), cWaiting, cStatus],
       intro: '<p>Click a patient to log a contact attempt, update next steps or start the Initial Contact. After 3 attempts and the call to the referring doctor, the case moves to Thank yous.</p><div class="intro-actions"><button type="button" class="btn" id="exportRefDrReport">Export referring doctor report</button></div>',
+      source: refInfo && refInfo.workbookPath ? sourceHtml(refInfo.workbookPath) : '',
       onOpen: (r) => openReferralDrawer(r._row),
       wire: () => {
+        settingsLinks();
         $('#exportRefDrReport').onclick = async () => { try { const p = await api().exportReferringDoctorReport(); if (p) showToast('Report saved: ' + p); } catch (e) { showToast(errorMessage(e), 'error'); } };
       }
     });
@@ -323,9 +385,10 @@
         { key: 'status', label: 'Status', p: 2, sort: (r) => r._state, html: (r) => chip(r._state, r._state === 'Completed' ? 'ok' : 'warn') }
       ],
       intro: '<p>Finish the Crystal and email steps for each scheduled patient. Click a patient for copy-ready details.</p><div class="intro-actions"><button type="button" class="btn" id="manualSetupAdd">Add patient manually</button><button type="button" class="btn" id="openSetupExcel">Open in Excel</button></div>',
-      source: `<span title="${esc(result.workbookPath || '')}">Local file: <span class="src-name">${esc(baseName(result.workbookPath))}</span></span>`,
+      source: sourceHtml(result.workbookPath || ''),
       onOpen: (r) => openSetupDrawer(r._row),
       wire: () => {
+        settingsLinks();
         $('#manualSetupAdd').onclick = () => window.renderSetupForm();
         $('#openSetupExcel').onclick = () => api().openSetupWorkbook().catch((e) => showToast(errorMessage(e), 'error'));
       }
@@ -442,9 +505,12 @@
       columns: [cPatient, cPhone, cDate, cWhy, cFollow, cSource, cStatus],
       defaultSort: (tab) => ({ key: 'date', dir: tab === 'follow' ? 'asc' : 'desc' }),
       intro: '<p>Keep what was collected when a call ends early, then resume the same Initial Contact later. “Will not schedule” closes the case.</p><div class="intro-actions"><button type="button" class="btn" id="openIncompleteExcel">Open in Excel</button></div>',
-      source: `<span title="${esc(result.workbookPath || '')}">Local file: <span class="src-name">${esc(baseName(result.workbookPath))}</span></span>`,
+      source: sourceHtml(result.workbookPath || ''),
       onOpen: (r) => openIncompleteDrawer(r._row),
-      wire: () => { $('#openIncompleteExcel').onclick = () => api().openIncompleteWorkbook().catch((e) => showToast(errorMessage(e), 'error')); }
+      wire: () => {
+        settingsLinks();
+        $('#openIncompleteExcel').onclick = () => api().openIncompleteWorkbook().catch((e) => showToast(errorMessage(e), 'error'));
+      }
     });
   }
 

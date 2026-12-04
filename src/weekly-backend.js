@@ -63,7 +63,7 @@ function makeUpdates(d){
  for(const key of Object.keys(updates))if(!EDITABLE.has(key))throw new Error('Protected column cannot be edited.');
  return updates;
 }
-module.exports=function registerWeekly({ipcMain,dialog,mainWindow,dataDir,queueWrite}){
+module.exports=function registerWeekly({ipcMain,dialog,shell,mainWindow,dataDir,queueWrite}){
  const folder=()=>{const dir=path.join(dataDir(),'weekly-reports');excel.setCacheDir?.(dir);return dir;};
  const settingFile=()=>path.join(folder(),'settings.json');
  const draftFile=()=>path.join(folder(),'drafts.json');
@@ -81,6 +81,10 @@ module.exports=function registerWeekly({ipcMain,dialog,mainWindow,dataDir,queueW
   const file=answer.filePaths[0];const checked=await excel.inspect(file);
   await atomic(settingFile(),{workbookPath:file});return {connected:true,workbookPath:file,lastWeek:checked.latestDate,format:path.extname(file).toLowerCase(),weeks:checked.weeks.length,layout:checked.layout};
  }));
+ ipcMain.handle('weekly:open-workbook',async()=>{
+  const s=setting();if(!s.workbookPath||!fs.existsSync(s.workbookPath))throw new Error('Connect the Weekly Reports Excel workbook first.');
+  const result=await shell.openPath(s.workbookPath);if(result)throw new Error(result);return true;
+ });
  ipcMain.handle('weekly:list',async()=>{
   const drafts=readJson(draftFile(),{}),s=setting();let workbookError=null,workbookRows=[];
   if(s.workbookPath&&fs.existsSync(s.workbookPath)){

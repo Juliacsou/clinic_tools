@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const ExcelJS = require('exceljs');
 const { PDFDocument, StandardFonts, rgb } = require('pdf-lib');
 const ClinicDates = require('./us-dates');
+const WorkbookSettings = require('./workbook-settings');
 
 const DATA_HEADERS = [
   'Date',
@@ -53,7 +54,10 @@ const dataFolder = require('./data-directory').manager(app, () => path.join(appR
 function dataDir() { return dataFolder.current(); }
 function referralsDir() { return path.join(dataDir(), 'referrals'); }
 function backupsDir() { return path.join(dataDir(), 'backups'); }
-function workbookPath() { return path.join(dataDir(), 'Referral_Follow_Up.xlsx'); }
+function defaultReferralWorkbookPath() { return path.join(dataDir(), 'Referral_Follow_Up.xlsx'); }
+function referralSettingsPath() { return path.join(referralsDir(), 'settings.json'); }
+function referralWorkbookState() { return WorkbookSettings.resolveWorkbookPath(referralSettingsPath(), defaultReferralWorkbookPath()); }
+function workbookPath() { return referralWorkbookState().workbookPath; }
 function initialDir() { return path.join(dataDir(), 'initial-contact'); }
 function initialFormsDir() { return path.join(initialDir(), 'forms'); }
 function initialBackupsDir() { return path.join(initialDir(), 'backups'); }
@@ -65,14 +69,23 @@ function cancellationSettingsPath() { return path.join(cancellationDir(), 'setti
 function cancellationSimulationPath() { return path.join(cancellationDir(), 'Exam_Cancellations_SIMULATION.xlsx'); }
 function setupDir() { return path.join(dataDir(), 'new-patient-setup'); }
 function setupBackupsDir() { return path.join(setupDir(), 'backups'); }
-function setupWorkbookPath() { return path.join(setupDir(), 'New_Patient_Setup.xlsx'); }
+function defaultSetupWorkbookPath() { return path.join(setupDir(), 'New_Patient_Setup.xlsx'); }
+function setupSettingsPath() { return path.join(setupDir(), 'setup-settings.json'); }
+function setupWorkbookState() { return WorkbookSettings.resolveWorkbookPath(setupSettingsPath(), defaultSetupWorkbookPath()); }
+function setupWorkbookPath() { return setupWorkbookState().workbookPath; }
 function setupFormDataPath() { return path.join(setupDir(), 'initial-contact-data.json'); }
-function incompleteWorkbookPath() { return path.join(setupDir(), 'Schedule_Incomplete.xlsx'); }
+function defaultIncompleteWorkbookPath() { return path.join(setupDir(), 'Schedule_Incomplete.xlsx'); }
+function incompleteSettingsPath() { return path.join(setupDir(), 'incomplete-settings.json'); }
+function incompleteWorkbookState() { return WorkbookSettings.resolveWorkbookPath(incompleteSettingsPath(), defaultIncompleteWorkbookPath()); }
+function incompleteWorkbookPath() { return incompleteWorkbookState().workbookPath; }
 function incompleteBackupsDir() { return path.join(setupDir(), 'schedule-incomplete-backups'); }
 function waitlistDir() { return path.join(dataDir(), 'waitlist'); }
 function waitlistBackupsDir() { return path.join(waitlistDir(), 'backups'); }
 function waitlistSettingsPath() { return path.join(waitlistDir(), 'settings.json'); }
-function waitlistOpeningsPath() { return path.join(waitlistDir(), 'Openings.xlsx'); }
+function defaultOpeningsWorkbookPath() { return path.join(waitlistDir(), 'Openings.xlsx'); }
+function openingsSettingsPath() { return path.join(waitlistDir(), 'openings-settings.json'); }
+function openingsWorkbookState() { return WorkbookSettings.resolveWorkbookPath(openingsSettingsPath(), defaultOpeningsWorkbookPath()); }
+function waitlistOpeningsPath() { return openingsWorkbookState().workbookPath; }
 function reportsDir() { return path.join(dataDir(), 'reports'); }
 
 function fileSha256(filePath) {
@@ -101,11 +114,11 @@ async function ensureDataFiles() {
   await fsp.mkdir(incompleteBackupsDir(), { recursive: true });
   await fsp.mkdir(waitlistBackupsDir(), { recursive: true });
   await fsp.mkdir(reportsDir(), { recursive: true });
-  if (!fs.existsSync(workbookPath())) {
+  if (!fs.existsSync(defaultReferralWorkbookPath())) {
     const template = app.isPackaged
       ? path.join(process.resourcesPath, 'template', 'Referral_Follow_Up.xlsx')
       : path.join(appRoot(), 'assets', 'Referral_Follow_Up.xlsx');
-    await fsp.copyFile(template, workbookPath());
+    await fsp.copyFile(template, defaultReferralWorkbookPath());
   }
   if (!fs.existsSync(initialSimulationPath())) {
     const sim = app.isPackaged
@@ -119,20 +132,20 @@ async function ensureDataFiles() {
       : path.join(appRoot(), 'assets', 'Exam_Cancellations_SIMULATION.xlsx');
     await fsp.copyFile(sim, cancellationSimulationPath());
   }
-  if (!fs.existsSync(setupWorkbookPath())) {
+  if (!fs.existsSync(defaultSetupWorkbookPath())) {
     const template = app.isPackaged
       ? path.join(process.resourcesPath, 'template', 'New_Patient_Setup.xlsx')
       : path.join(appRoot(), 'assets', 'New_Patient_Setup.xlsx');
-    await fsp.copyFile(template, setupWorkbookPath());
+    await fsp.copyFile(template, defaultSetupWorkbookPath());
   }
-  if (!fs.existsSync(incompleteWorkbookPath())) {
+  if (!fs.existsSync(defaultIncompleteWorkbookPath())) {
     const template = app.isPackaged
       ? path.join(process.resourcesPath, 'template', 'Schedule_Incomplete.xlsx')
       : path.join(appRoot(), 'assets', 'Schedule_Incomplete.xlsx');
-    await fsp.copyFile(template, incompleteWorkbookPath());
+    await fsp.copyFile(template, defaultIncompleteWorkbookPath());
   }
 
-  if (!fs.existsSync(waitlistOpeningsPath())) {
+  if (!fs.existsSync(defaultOpeningsWorkbookPath())) {
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet('Openings');
     ws.addRow(['Dr', 'Appointment Type', 'Date', 'Time']);
@@ -140,7 +153,7 @@ async function ensureDataFiles() {
     ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF17345C' } };
     ws.columns = [{width:18},{width:22},{width:15},{width:14}];
     ws.autoFilter = 'A1:D1';
-    await wb.xlsx.writeFile(waitlistOpeningsPath());
+    await wb.xlsx.writeFile(defaultOpeningsWorkbookPath());
   }
 
   // v2.5 shipped two internal workbooks with an Excel table definition that
@@ -158,7 +171,7 @@ async function ensureDataFiles() {
     ['7130e7c20332b5b749b72bc3da6508401720ed31e4e1dec0419a138c56da5d93']
   );
   await replaceKnownBrokenWorkbook(
-    setupWorkbookPath(),
+    defaultSetupWorkbookPath(),
     setupTemplate,
     ['94f94bc9725debee4222f4eacce9a891fea15518e35c060c657f9a7e8a4299e8']
   );
@@ -220,10 +233,66 @@ function deriveStatus(rec) {
   return 'In progress';
 }
 
+async function analyzeReferralWorkbook(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) throw new Error('Referral Follow-Up Excel workbook was not found.');
+  const wb = new ExcelJS.Workbook();
+  try {
+    await wb.xlsx.readFile(filePath);
+  } catch (err) {
+    throw new Error(`The selected Referral Follow-Up workbook could not be read: ${err.message || err}`);
+  }
+  const ws = wb.getWorksheet('Referrals');
+  if (!ws) throw new Error("The selected workbook does not contain a 'Referrals' worksheet.");
+  const headers = DATA_HEADERS.map((_, i) => ws.getCell(1, i + 1).value);
+  const check = WorkbookSettings.validateReferralHeaders(headers, DATA_HEADERS);
+  if (!check.ok) {
+    const details = [...check.missing, ...check.mismatched].slice(0, 6).join(', ');
+    throw new Error(`Workbook columns do not match the required Referral Follow-Up format: ${details}.`);
+  }
+  return { worksheet: ws.name, matched: check.matched, total: check.total, required: check.required };
+}
+
+async function referralWorkbookInfo() {
+  await ensureDataFiles();
+  const st = referralWorkbookState();
+  if (st.missingWorkbook) {
+    return {
+      connected: false,
+      workbookPath: st.workbookPath,
+      configured: st.configured,
+      usingDefault: st.usingDefault,
+      missingWorkbook: true,
+      error: 'The selected Referral Follow-Up Excel workbook could not be found.'
+    };
+  }
+  try {
+    const analysis = await analyzeReferralWorkbook(st.workbookPath);
+    return {
+      connected: true,
+      workbookPath: st.workbookPath,
+      configured: st.configured,
+      usingDefault: st.usingDefault,
+      analysis
+    };
+  } catch (err) {
+    return {
+      connected: false,
+      workbookPath: st.workbookPath,
+      configured: st.configured,
+      usingDefault: st.usingDefault,
+      error: err.message || String(err)
+    };
+  }
+}
+
 async function loadWorkbook() {
   await ensureDataFiles();
+  const st = referralWorkbookState();
+  if (st.configured && st.missingWorkbook) {
+    throw new Error(`The selected Referral Follow-Up Excel workbook could not be found: ${st.workbookPath}. Choose another file or switch back to the built-in workbook in Settings.`);
+  }
   const wb = new ExcelJS.Workbook();
-  await wb.xlsx.readFile(workbookPath());
+  await wb.xlsx.readFile(st.workbookPath);
   const ws = wb.getWorksheet('Referrals');
   if (!ws) throw new Error("The workbook does not contain a 'Referrals' worksheet.");
   const migrated = ensureSchema(ws);
@@ -237,7 +306,7 @@ async function loadWorkbook() {
       }
     }
     await backupWorkbook();
-    await wb.xlsx.writeFile(workbookPath());
+    await wb.xlsx.writeFile(st.workbookPath);
   }
   return { wb, ws };
 }
@@ -433,6 +502,29 @@ function queueWrite(fn) {
   writeQueue = task.catch(() => {});
   return task;
 }
+
+ipcMain.handle('referrals:info', async () => referralWorkbookInfo());
+ipcMain.handle('referrals:choose-workbook', () => queueWrite(async () => {
+  const result = await dialog.showOpenDialog(mainWindow, { title: 'Select Referral Follow-Up workbook', properties: ['openFile'], filters: [{ name: 'Excel Workbooks', extensions: ['xlsx'] }] });
+  if (result.canceled || !result.filePaths[0]) return null;
+  const filePath = result.filePaths[0];
+  await analyzeReferralWorkbook(filePath);
+  await WorkbookSettings.writeWorkbookSetting(referralSettingsPath(), { workbookPath: filePath, connectedAt: new Date().toISOString() });
+  return referralWorkbookInfo();
+}));
+ipcMain.handle('referrals:use-default', () => queueWrite(async () => {
+  await WorkbookSettings.clearWorkbookSetting(referralSettingsPath());
+  await ensureDataFiles();
+  return referralWorkbookInfo();
+}));
+ipcMain.handle('referrals:open-workbook', async () => {
+  await ensureDataFiles();
+  const filePath = workbookPath();
+  if (!fs.existsSync(filePath)) throw new Error('Referral Follow-Up Excel workbook was not found.');
+  const result = await shell.openPath(filePath);
+  if (result) throw new Error(result);
+  return true;
+});
 
 ipcMain.handle('referrals:list', async () => {
   const { ws } = await loadWorkbook();
@@ -1062,6 +1154,13 @@ ipcMain.handle('initial:use-simulation', async () => {
   try { await fsp.unlink(initialSettingsPath()); } catch {}
   return initialWorkbookInfo();
 });
+ipcMain.handle('initial:open-workbook', async () => {
+  const filePath = currentInitialWorkbookPath();
+  if (!fs.existsSync(filePath)) throw new Error('Payment Tracking Excel workbook was not found.');
+  const result = await shell.openPath(filePath);
+  if (result) throw new Error(result);
+  return true;
+});
 ipcMain.handle('initial:list-tracking', async () => listInitialTracking());
 ipcMain.handle('initial:get-tracking', async (_, rowNumber) => getInitialTrackingRecord(rowNumber));
 ipcMain.handle('initial:update-tracking', (_, rowNumber, data) => queueWrite(() => updateInitialTracking(rowNumber, data)));
@@ -1341,6 +1440,7 @@ ipcMain.handle('cancellations:info',async()=>cancellationWorkbookInfo());
 ipcMain.handle('cancellations:choose-workbook',async()=>{const result=await dialog.showOpenDialog(mainWindow,{properties:['openFile'],filters:[{name:'Excel Workbooks',extensions:['xlsx']}]});if(result.canceled||!result.filePaths[0])return null;const filePath=result.filePaths[0];return {filePath,analysis:await analyzeCancellationWorkbook(filePath)};});
 ipcMain.handle('cancellations:connect-workbook',async(_,filePath)=>{await ensureCancellationWorkbookSchema(filePath);const analysis=await analyzeCancellationWorkbook(filePath);ensureCancellationSchema(analysis);await saveCancellationSettings({workbookPath:filePath,worksheet:analysis.worksheet,headerRow:analysis.headerRow,connectedAt:new Date().toISOString()});return cancellationWorkbookInfo();});
 ipcMain.handle('cancellations:use-simulation',async()=>{try{await fsp.unlink(cancellationSettingsPath());}catch{}return cancellationWorkbookInfo();});
+ipcMain.handle('cancellations:open-workbook',async()=>{const filePath=currentCancellationWorkbookPath();if(!fs.existsSync(filePath))throw new Error('Exam Cancelations Excel workbook was not found.');const result=await shell.openPath(filePath);if(result)throw new Error(result);return true;});
 ipcMain.handle('cancellations:list',async()=>listCancellationTracking());
 ipcMain.handle('cancellations:get',async(_,rowNumber)=>getCancellationRecord(rowNumber));
 ipcMain.handle('cancellations:create',(_,data)=>queueWrite(()=>appendCancellation(data)));
@@ -1431,9 +1531,39 @@ async function backupSetupWorkbook(){
   const stamp=new Date().toISOString().replace(/[-:T.Z]/g,'').slice(0,17);
   await fsp.copyFile(setupWorkbookPath(),path.join(setupBackupsDir(),`New_Patient_Setup_${stamp}_${crypto.randomBytes(3).toString('hex')}.xlsx`));
 }
+async function analyzeSetupWorkbook(filePath){
+  if(!filePath||!fs.existsSync(filePath)) throw new Error('New Patient Setup Excel workbook was not found.');
+  const wb=new ExcelJS.Workbook();
+  try{await wb.xlsx.readFile(filePath);}catch(err){throw new Error(`The selected New Patient Setup workbook could not be read: ${err.message||err}`);}
+  const ws=wb.getWorksheet('New Patient Setup')||wb.worksheets[0];
+  if(!ws) throw new Error('New Patient Setup workbook is missing its worksheet.');
+  const headers=[];
+  for(let c=1;c<=ws.columnCount;c++) headers.push(ws.getCell(1,c).value);
+  const check=WorkbookSettings.validateSetupHeaders(headers,SETUP_FIELDS.map(f=>f.label));
+  if(!check.ok) throw new Error(`New Patient Setup workbook is missing required columns: ${check.missing.join(', ')}.`);
+  return {worksheet:ws.name,matched:check.matched,total:check.total,required:check.required};
+}
+async function setupWorkbookInfo(){
+  await ensureDataFiles();
+  const st=setupWorkbookState();
+  if(st.missingWorkbook){
+    return {connected:false,workbookPath:st.workbookPath,configured:st.configured,usingDefault:st.usingDefault,missingWorkbook:true,error:'The selected New Patient Setup Excel workbook could not be found.'};
+  }
+  try{
+    const analysis=await analyzeSetupWorkbook(st.workbookPath);
+    return {connected:true,workbookPath:st.workbookPath,configured:st.configured,usingDefault:st.usingDefault,analysis};
+  }catch(err){
+    return {connected:false,workbookPath:st.workbookPath,configured:st.configured,usingDefault:st.usingDefault,error:err.message||String(err)};
+  }
+}
 async function loadSetupWorkbook(){
-  await ensureDataFiles(); await migrateSetupWorkbook();
-  const wb=new ExcelJS.Workbook(); await wb.xlsx.readFile(setupWorkbookPath());
+  await ensureDataFiles();
+  const st=setupWorkbookState();
+  if(st.configured&&st.missingWorkbook){
+    throw new Error(`The selected New Patient Setup Excel workbook could not be found: ${st.workbookPath}. Choose another file or switch back to the built-in workbook in Settings.`);
+  }
+  await migrateSetupWorkbook();
+  const wb=new ExcelJS.Workbook(); await wb.xlsx.readFile(st.workbookPath);
   const ws=wb.getWorksheet('New Patient Setup')||wb.worksheets[0];
   if(!ws) throw new Error('New Patient Setup workbook is missing its worksheet.');
   const headerMap={};
@@ -1488,7 +1618,7 @@ async function appendSetupRecord(data){
           updated = true;
         }
       }
-      if(updated) {await backupSetupWorkbook();await wb.xlsx.writeFile(setupWorkbookPath());}
+      if(updated) {await backupSetupWorkbook();try{await wb.xlsx.writeFile(setupWorkbookPath());}catch(err){if(err.code==='EBUSY'||err.code==='EPERM')throw new Error('The New Patient Setup workbook is open in Excel. Close it and try again.');throw err;}}
       return {rowNumber:r,workbookPath:setupWorkbookPath(),worksheet:ws.name,existing:true};
     }
   }
@@ -1520,19 +1650,36 @@ async function updateSetupRecord(rowNumber,data){
     else if(f.key==='age'&&hasValue(value)) value=Number(value); else value=excelCellValue(value);
     cell.value=value;
   }
-  await wb.xlsx.writeFile(setupWorkbookPath()); return {rowNumber:r};
+  try{await wb.xlsx.writeFile(setupWorkbookPath());}catch(err){if(err.code==='EBUSY'||err.code==='EPERM')throw new Error('The New Patient Setup workbook is open in Excel. Close it and try again.');throw err;}
+  return {rowNumber:r};
 }
 async function deleteSetupRecord(rowNumber){
   const {wb,ws}=await loadSetupWorkbook(); const r=Number(rowNumber); if(!Number.isInteger(r)||r<2||r>ws.rowCount) throw new Error('New Patient Setup row was not found.');
-  await backupSetupWorkbook(); ws.spliceRows(r,1); await wb.xlsx.writeFile(setupWorkbookPath()); return {deleted:true};
+  await backupSetupWorkbook(); ws.spliceRows(r,1);
+  try{await wb.xlsx.writeFile(setupWorkbookPath());}catch(err){if(err.code==='EBUSY'||err.code==='EPERM')throw new Error('The New Patient Setup workbook is open in Excel. Close it and try again.');throw err;}
+  return {deleted:true};
 }
+ipcMain.handle('setup:info',async()=>setupWorkbookInfo());
+ipcMain.handle('setup:choose-workbook',()=>queueWrite(async()=>{
+  const result=await dialog.showOpenDialog(mainWindow,{title:'Select New Patient Setup workbook',properties:['openFile'],filters:[{name:'Excel Workbooks',extensions:['xlsx']}]});
+  if(result.canceled||!result.filePaths[0])return null;
+  const filePath=result.filePaths[0];
+  await analyzeSetupWorkbook(filePath);
+  await WorkbookSettings.writeWorkbookSetting(setupSettingsPath(),{workbookPath:filePath,connectedAt:new Date().toISOString()});
+  return setupWorkbookInfo();
+}));
+ipcMain.handle('setup:use-default',()=>queueWrite(async()=>{
+  await WorkbookSettings.clearWorkbookSetting(setupSettingsPath());
+  await ensureDataFiles();
+  return setupWorkbookInfo();
+}));
 ipcMain.handle('setup:list',async()=>listSetupRecords());
 ipcMain.handle('setup:get',async(_,rowNumber)=>getSetupRecord(rowNumber));
 ipcMain.handle('setup:add-from-initial',(_,formData)=>queueWrite(()=>appendSetupRecord(setupPayloadFromInitial(formData))));
 ipcMain.handle('setup:add',(_,data)=>queueWrite(()=>appendSetupRecord(data)));
 ipcMain.handle('setup:update',(_,rowNumber,data)=>queueWrite(()=>updateSetupRecord(rowNumber,data)));
 ipcMain.handle('setup:delete',(_,rowNumber)=>queueWrite(()=>deleteSetupRecord(rowNumber)));
-ipcMain.handle('setup:open-workbook',async()=>{const result=await shell.openPath(setupWorkbookPath());if(result)throw new Error(result);return true;});
+ipcMain.handle('setup:open-workbook',async()=>{await ensureDataFiles();const filePath=setupWorkbookPath();if(!fs.existsSync(filePath))throw new Error('New Patient Setup Excel workbook was not found.');const result=await shell.openPath(filePath);if(result)throw new Error(result);return true;});
 ipcMain.handle('app:copy-text',async(_,text)=>{clipboard.writeText(String(text??''));return true;});
 ipcMain.handle('app:copy-rich',async(_,payload={})=>{const text=String(payload.text??'');const html=String(payload.html??'');clipboard.write({text,html});return true;});
 
@@ -1603,8 +1750,38 @@ async function ensureIncompleteAmblyopiaColumn(wb,ws,headerMap){
     return true;
   }catch(err){console.error('Could not add the Amblyopia/Strabismus column to Schedule Incomplete:',err);return false;}
 }
+async function analyzeIncompleteWorkbook(filePath){
+  if(!filePath||!fs.existsSync(filePath)) throw new Error('Schedule Incomplete Excel workbook was not found.');
+  const wb=new ExcelJS.Workbook();
+  try{await wb.xlsx.readFile(filePath);}catch(err){throw new Error(`The selected Schedule Incomplete workbook could not be read: ${err.message||err}`);}
+  const ws=wb.getWorksheet('Schedule Incomplete')||wb.worksheets[0];
+  if(!ws) throw new Error('Schedule Incomplete workbook is missing its worksheet.');
+  const headers=[];
+  for(let c=1;c<=ws.columnCount;c++) headers.push(ws.getCell(1,c).value);
+  const check=WorkbookSettings.validateIncompleteHeaders(headers,INCOMPLETE_HEADERS);
+  if(!check.ok) throw new Error(`Schedule Incomplete workbook is missing required columns: ${check.missing.join(', ')}.`);
+  return {worksheet:ws.name,matched:check.matched,total:check.total,required:check.required};
+}
+async function incompleteWorkbookInfo(){
+  await ensureDataFiles();
+  const st=incompleteWorkbookState();
+  if(st.missingWorkbook){
+    return {connected:false,workbookPath:st.workbookPath,configured:st.configured,usingDefault:st.usingDefault,missingWorkbook:true,error:'The selected Schedule Incomplete Excel workbook could not be found.'};
+  }
+  try{
+    const analysis=await analyzeIncompleteWorkbook(st.workbookPath);
+    return {connected:true,workbookPath:st.workbookPath,configured:st.configured,usingDefault:st.usingDefault,analysis};
+  }catch(err){
+    return {connected:false,workbookPath:st.workbookPath,configured:st.configured,usingDefault:st.usingDefault,error:err.message||String(err)};
+  }
+}
 async function loadIncompleteWorkbook(){
-  await ensureDataFiles(); const wb=new ExcelJS.Workbook(); await wb.xlsx.readFile(incompleteWorkbookPath());
+  await ensureDataFiles();
+  const st=incompleteWorkbookState();
+  if(st.configured&&st.missingWorkbook){
+    throw new Error(`The selected Schedule Incomplete Excel workbook could not be found: ${st.workbookPath}. Choose another file or switch back to the built-in workbook in Settings.`);
+  }
+  const wb=new ExcelJS.Workbook(); await wb.xlsx.readFile(st.workbookPath);
   const ws=wb.getWorksheet('Schedule Incomplete')||wb.worksheets[0]; if(!ws) throw new Error('Schedule Incomplete workbook is missing its worksheet.');
   const headerMap={}; for(let c=1;c<=ws.columnCount;c++) headerMap[String(ws.getCell(1,c).value||'').trim()]=c;
   await ensureIncompleteAmblyopiaColumn(wb,ws,headerMap);
@@ -1639,6 +1816,10 @@ function incompleteRowToRecord(ws,headerMap,r){
 }
 async function listIncompleteRecords(){ const {ws,headerMap}=await loadIncompleteWorkbook(); const out=[]; for(let r=2;r<=ws.rowCount;r++){if(!hasValue(ws.getCell(r,headerMap['Patient Name']).value))continue;out.push(incompleteRowToRecord(ws,headerMap,r));} return {records:out,workbookPath:incompleteWorkbookPath(),worksheet:ws.name}; }
 async function getIncompleteRecord(rowNumber){const x=await listIncompleteRecords();return x.records.find(r=>r._row===Number(rowNumber))||null;}
+async function writeIncompleteWorkbook(wb){
+  try{await wb.xlsx.writeFile(incompleteWorkbookPath());}
+  catch(err){if(err.code==='EBUSY'||err.code==='EPERM')throw new Error('The Schedule Incomplete workbook is open in Excel. Close it and try again.');throw err;}
+}
 async function appendIncompleteRecord(formData,comments=''){
   const {wb,ws,headerMap}=await loadIncompleteWorkbook(); const name=String(formData.patientName||'').trim(); if(!name) throw new Error('Patient Name is required.');
   // Reuse an existing active record for the same patient/DOB instead of duplicating it.
@@ -1651,7 +1832,7 @@ async function appendIncompleteRecord(formData,comments=''){
   await backupIncompleteWorkbook(); const r=ws.rowCount+1; const now=new Date();
   const values={'Date':formData.date?toExcelDate(formData.date,false):now,'Patient Name':name,'Age':hasValue(formData.age)?Number(formData.age):null,'DOB':formData.dob?toExcelDate(formData.dob,false):null,'Parent Name':formData.parentName||'','Phone':formData.phone||'','Email':formData.email||'','Grade':formData.grade||'','Referral Source':formData.referralSource||'','Amblyopia/Strabismus':isAmblyopiaStrabismus(formData),'Status':'Follow-up','Comments':comments||'','Last Updated':now.toISOString(),'Form Data JSON':JSON.stringify(formData)};
   for(const h of INCOMPLETE_HEADERS){const cell=ws.getCell(r,headerMap[h]);cell.value=values[h]??null;if(['Date','DOB'].includes(h)&&cell.value instanceof Date)cell.numFmt='mm/dd/yyyy';}
-  await wb.xlsx.writeFile(incompleteWorkbookPath()); return {rowNumber:r,workbookPath:incompleteWorkbookPath(),worksheet:ws.name};
+  await writeIncompleteWorkbook(wb); return {rowNumber:r,workbookPath:incompleteWorkbookPath(),worksheet:ws.name};
 }
 async function updateIncompleteRecord(rowNumber,patch={}){
   const {wb,ws,headerMap}=await loadIncompleteWorkbook(); const r=Number(rowNumber); if(!Number.isInteger(r)||r<2||r>ws.rowCount)throw new Error('Schedule Incomplete row was not found.');
@@ -1676,19 +1857,33 @@ async function updateIncompleteRecord(rowNumber,patch={}){
   } else if(patch.amblyopiaStrabismus !== undefined && headerMap[INCOMPLETE_AMBLYOPIA_HEADER]) {
     set(INCOMPLETE_AMBLYOPIA_HEADER, patch.amblyopiaStrabismus);
   }
-  set('Last Updated',new Date().toISOString()); await wb.xlsx.writeFile(incompleteWorkbookPath());
+  set('Last Updated',new Date().toISOString()); await writeIncompleteWorkbook(wb);
   if(patch.status==='Scheduled'){
     try{await markMatchingReferralScheduled({...formData,patientName:formData?.patientName||current.patientName,dob:formData?.dob||current.dob});}catch(err){console.error('Could not mark referral scheduled from incomplete:',err);}
   }
   return {rowNumber:r};
 }
-async function deleteIncompleteRecord(rowNumber){const {wb,ws}=await loadIncompleteWorkbook();const r=Number(rowNumber);if(!Number.isInteger(r)||r<2||r>ws.rowCount)throw new Error('Schedule Incomplete row was not found.');await backupIncompleteWorkbook();ws.spliceRows(r,1);await wb.xlsx.writeFile(incompleteWorkbookPath());return {deleted:true};}
+async function deleteIncompleteRecord(rowNumber){const {wb,ws}=await loadIncompleteWorkbook();const r=Number(rowNumber);if(!Number.isInteger(r)||r<2||r>ws.rowCount)throw new Error('Schedule Incomplete row was not found.');await backupIncompleteWorkbook();ws.spliceRows(r,1);await writeIncompleteWorkbook(wb);return {deleted:true};}
+ipcMain.handle('incomplete:info',async()=>incompleteWorkbookInfo());
+ipcMain.handle('incomplete:choose-workbook',()=>queueWrite(async()=>{
+  const result=await dialog.showOpenDialog(mainWindow,{title:'Select Schedule Incomplete workbook',properties:['openFile'],filters:[{name:'Excel Workbooks',extensions:['xlsx']}]});
+  if(result.canceled||!result.filePaths[0])return null;
+  const filePath=result.filePaths[0];
+  await analyzeIncompleteWorkbook(filePath);
+  await WorkbookSettings.writeWorkbookSetting(incompleteSettingsPath(),{workbookPath:filePath,connectedAt:new Date().toISOString()});
+  return incompleteWorkbookInfo();
+}));
+ipcMain.handle('incomplete:use-default',()=>queueWrite(async()=>{
+  await WorkbookSettings.clearWorkbookSetting(incompleteSettingsPath());
+  await ensureDataFiles();
+  return incompleteWorkbookInfo();
+}));
 ipcMain.handle('incomplete:list',async()=>listIncompleteRecords());
 ipcMain.handle('incomplete:get',async(_,rowNumber)=>getIncompleteRecord(rowNumber));
 ipcMain.handle('incomplete:add',(_,formData,comments)=>queueWrite(()=>appendIncompleteRecord(formData,comments)));
 ipcMain.handle('incomplete:update',(_,rowNumber,patch)=>queueWrite(()=>updateIncompleteRecord(rowNumber,patch)));
 ipcMain.handle('incomplete:delete',(_,rowNumber)=>queueWrite(()=>deleteIncompleteRecord(rowNumber)));
-ipcMain.handle('incomplete:open-workbook',async()=>{const result=await shell.openPath(incompleteWorkbookPath());if(result)throw new Error(result);return true;});
+ipcMain.handle('incomplete:open-workbook',async()=>{await ensureDataFiles();const filePath=incompleteWorkbookPath();if(!fs.existsSync(filePath))throw new Error('Schedule Incomplete Excel workbook was not found.');const result=await shell.openPath(filePath);if(result)throw new Error(result);return true;});
 
 
 // ---------------- Waitlist / Openings ----------------
@@ -1839,11 +2034,43 @@ async function deleteWaitlistRecord(section,rowNumber){
   await backupWaitlist(st.workbookPath);ws.spliceRows(r,1);try{await wb.xlsx.writeFile(st.workbookPath);}catch(err){if(err.code==='EBUSY'||err.code==='EPERM')throw new Error('The waitlist workbook appears to be open in Excel. Close it and try again.');throw err;}return true;
 }
 
-async function ensureOpeningsWorkbook(){await fsp.mkdir(waitlistDir(),{recursive:true});if(!fs.existsSync(waitlistOpeningsPath())){const wb=new ExcelJS.Workbook(),ws=wb.addWorksheet('Openings');ws.addRow(['Dr','Appointment Type','Date','Time']);ws.getRow(1).font={bold:true,color:{argb:'FFFFFFFF'}};ws.getRow(1).fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF17345C'}};ws.columns=[{width:18},{width:22},{width:15},{width:14}];ws.autoFilter='A1:D1';await wb.xlsx.writeFile(waitlistOpeningsPath());}}
-async function loadOpenings(){await ensureOpeningsWorkbook();const wb=new ExcelJS.Workbook();await wb.xlsx.readFile(waitlistOpeningsPath());return {wb,ws:wb.getWorksheet('Openings')};}
+async function ensureOpeningsWorkbook(){await fsp.mkdir(waitlistDir(),{recursive:true});if(!fs.existsSync(defaultOpeningsWorkbookPath())){const wb=new ExcelJS.Workbook(),ws=wb.addWorksheet('Openings');ws.addRow(['Dr','Appointment Type','Date','Time']);ws.getRow(1).font={bold:true,color:{argb:'FFFFFFFF'}};ws.getRow(1).fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF17345C'}};ws.columns=[{width:18},{width:22},{width:15},{width:14}];ws.autoFilter='A1:D1';await wb.xlsx.writeFile(defaultOpeningsWorkbookPath());}}
+async function analyzeOpeningsWorkbook(filePath){
+  if(!filePath||!fs.existsSync(filePath)) throw new Error('Waitlist Openings Excel workbook was not found.');
+  const wb=new ExcelJS.Workbook();
+  try{await wb.xlsx.readFile(filePath);}catch(err){throw new Error(`The selected Waitlist Openings workbook could not be read: ${err.message||err}`);}
+  const ws=wb.getWorksheet('Openings');
+  if(!ws) throw new Error('The selected workbook has no "Openings" worksheet.');
+  const headers=[1,2,3,4].map(c=>ws.getCell(1,c).value);
+  const check=WorkbookSettings.validateOpeningsHeaders(headers);
+  if(!check.ok) throw new Error(`Waitlist Openings workbook is missing required columns: ${check.missing.join(', ')}.`);
+  return {worksheet:ws.name,matched:check.matched,total:check.total,required:check.required};
+}
+async function openingsWorkbookInfo(){
+  await ensureOpeningsWorkbook();
+  const st=openingsWorkbookState();
+  if(st.missingWorkbook){
+    return {connected:false,workbookPath:st.workbookPath,configured:st.configured,usingDefault:st.usingDefault,missingWorkbook:true,error:'The selected Waitlist Openings Excel workbook could not be found.'};
+  }
+  try{
+    const analysis=await analyzeOpeningsWorkbook(st.workbookPath);
+    return {connected:true,workbookPath:st.workbookPath,configured:st.configured,usingDefault:st.usingDefault,analysis};
+  }catch(err){
+    return {connected:false,workbookPath:st.workbookPath,configured:st.configured,usingDefault:st.usingDefault,error:err.message||String(err)};
+  }
+}
+async function loadOpenings(){
+  await ensureOpeningsWorkbook();
+  const st=openingsWorkbookState();
+  if(st.configured&&st.missingWorkbook) throw new Error(`The selected Waitlist Openings Excel workbook could not be found: ${st.workbookPath}. Choose another file or switch back to the built-in workbook in Settings.`);
+  const wb=new ExcelJS.Workbook();await wb.xlsx.readFile(st.workbookPath);
+  const ws=wb.getWorksheet('Openings');
+  if(!ws) throw new Error('The Openings workbook has no "Openings" worksheet.');
+  return {wb,ws};
+}
 function openingRecord(ws,r){return {_row:r,doctor:waitlistPlain(ws.getCell(r,1).value),appointmentType:waitlistPlain(ws.getCell(r,2).value),date:waitlistPlain(ws.getCell(r,3).value,true),time:waitlistPlain(ws.getCell(r,4).value)};}
 async function listOpenings(){const {ws}=await loadOpenings();const records=[];for(let r=2;r<=ws.rowCount;r++){if(!hasValue(ws.getCell(r,1).value)&&!hasValue(ws.getCell(r,2).value))continue;records.push(openingRecord(ws,r));}records.sort((a,b)=>ClinicDates.sortKey(a.date).localeCompare(ClinicDates.sortKey(b.date))||String(a.time||'').localeCompare(String(b.time||'')));return {records,workbookPath:waitlistOpeningsPath()};}
-async function saveOpenings(wb){const backup=path.join(waitlistBackupsDir(),`Openings_${new Date().toISOString().replace(/[-:T.Z]/g,'').slice(0,17)}.xlsx`);if(fs.existsSync(waitlistOpeningsPath()))await fsp.copyFile(waitlistOpeningsPath(),backup);try{await wb.xlsx.writeFile(waitlistOpeningsPath());}catch(err){if(err.code==='EBUSY'||err.code==='EPERM')throw new Error('The Openings workbook appears to be open in Excel. Close it and try again.');throw err;}}
+async function saveOpenings(wb){await fsp.mkdir(waitlistBackupsDir(),{recursive:true});const filePath=waitlistOpeningsPath();const backup=path.join(waitlistBackupsDir(),`Openings_${new Date().toISOString().replace(/[-:T.Z]/g,'').slice(0,17)}.xlsx`);if(fs.existsSync(filePath))await fsp.copyFile(filePath,backup);try{await wb.xlsx.writeFile(filePath);}catch(err){if(err.code==='EBUSY'||err.code==='EPERM')throw new Error('The Openings workbook appears to be open in Excel. Close it and try again.');throw err;}}
 async function addOpening(data){const {wb,ws}=await loadOpenings();let r=ws.rowCount+1;for(let i=2;i<=ws.rowCount;i++){if(!hasValue(ws.getCell(i,1).value)&&!hasValue(ws.getCell(i,2).value)){r=i;break;}}ws.getCell(r,1).value=String(data.doctor||'').trim();ws.getCell(r,2).value=String(data.appointmentType||'').trim();ws.getCell(r,3).value=toExcelDate(data.date,false);ws.getCell(r,3).numFmt='mm/dd/yyyy';ws.getCell(r,4).value=String(data.time||'').trim();await saveOpenings(wb);return {rowNumber:r};}
 async function updateOpening(rowNumber,data){const {wb,ws}=await loadOpenings();const r=Number(rowNumber);if(!Number.isInteger(r)||r<2||r>ws.rowCount)throw new Error('Opening not found.');ws.getCell(r,1).value=String(data.doctor||'').trim();ws.getCell(r,2).value=String(data.appointmentType||'').trim();ws.getCell(r,3).value=toExcelDate(data.date,false);ws.getCell(r,3).numFmt='mm/dd/yyyy';ws.getCell(r,4).value=String(data.time||'').trim();await saveOpenings(wb);return true;}
 async function deleteOpening(rowNumber){const {wb,ws}=await loadOpenings();const r=Number(rowNumber);if(!Number.isInteger(r)||r<2||r>ws.rowCount)throw new Error('Opening not found.');ws.spliceRows(r,1);await saveOpenings(wb);return true;}
@@ -1855,11 +2082,25 @@ ipcMain.handle('waitlist:add',(_,section,data)=>queueWrite(()=>addWaitlistRecord
 ipcMain.handle('waitlist:update',(_,section,rowNumber,data)=>queueWrite(()=>updateWaitlistRecord(section,rowNumber,data)));
 ipcMain.handle('waitlist:delete',(_,section,rowNumber)=>queueWrite(()=>deleteWaitlistRecord(section,rowNumber)));
 ipcMain.handle('waitlist:open-workbook',async()=>{const st=readWaitlistSettings();if(!st?.workbookPath||!fs.existsSync(st.workbookPath))throw new Error('Connect the existing Current Waitlist Excel workbook first.');const result=await shell.openPath(st.workbookPath);if(result)throw new Error(result);return true;});
+ipcMain.handle('openings:info',async()=>openingsWorkbookInfo());
+ipcMain.handle('openings:choose-workbook',()=>queueWrite(async()=>{
+  const result=await dialog.showOpenDialog(mainWindow,{title:'Select Waitlist Openings workbook',properties:['openFile'],filters:[{name:'Excel Workbooks',extensions:['xlsx']}]});
+  if(result.canceled||!result.filePaths[0])return null;
+  const filePath=result.filePaths[0];
+  await analyzeOpeningsWorkbook(filePath);
+  await WorkbookSettings.writeWorkbookSetting(openingsSettingsPath(),{workbookPath:filePath,connectedAt:new Date().toISOString()});
+  return openingsWorkbookInfo();
+}));
+ipcMain.handle('openings:use-default',()=>queueWrite(async()=>{
+  await WorkbookSettings.clearWorkbookSetting(openingsSettingsPath());
+  await ensureOpeningsWorkbook();
+  return openingsWorkbookInfo();
+}));
 ipcMain.handle('openings:list',async()=>listOpenings());
 ipcMain.handle('openings:add',(_,data)=>queueWrite(()=>addOpening(data)));
 ipcMain.handle('openings:update',(_,row,data)=>queueWrite(()=>updateOpening(row,data)));
 ipcMain.handle('openings:delete',(_,row)=>queueWrite(()=>deleteOpening(row)));
-ipcMain.handle('openings:open-workbook',async()=>{await ensureOpeningsWorkbook();const result=await shell.openPath(waitlistOpeningsPath());if(result)throw new Error(result);return true;});
+ipcMain.handle('openings:open-workbook',async()=>{await ensureOpeningsWorkbook();const filePath=waitlistOpeningsPath();if(!fs.existsSync(filePath))throw new Error('Waitlist Openings Excel workbook was not found.');const result=await shell.openPath(filePath);if(result)throw new Error(result);return true;});
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -1891,5 +2132,5 @@ app.whenReady().then(async () => {
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 
 /* Weekly Report: separate, privacy-preserving Crystal PM CSV import + Excel export. */
-require('./weekly-backend')({ ipcMain, dialog, mainWindow:()=>mainWindow, dataDir, queueWrite });
-require('./monthly-backend')({ ipcMain, dialog, mainWindow:()=>mainWindow, dataDir, queueWrite });
+require('./weekly-backend')({ ipcMain, dialog, shell, mainWindow:()=>mainWindow, dataDir, queueWrite });
+require('./monthly-backend')({ ipcMain, dialog, shell, mainWindow:()=>mainWindow, dataDir, queueWrite });

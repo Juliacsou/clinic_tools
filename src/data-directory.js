@@ -5,6 +5,7 @@ const fs=require('fs');
 const fsp=fs.promises;
 const path=require('path');
 const crypto=require('crypto');
+const {WORKBOOK_SETTINGS_FILES}=require('./workbook-settings');
 function manager(app,defaultDir){
  let chosen=null;
  const configFile=()=>path.join(app.getPath('userData'),'clinic-data-location.json');
@@ -33,7 +34,7 @@ function manager(app,defaultDir){
   // Never copy data to an ancestor or child of the currently active data folder.
   if(root.startsWith(src+path.sep)||src.startsWith(root+path.sep))throw new Error('Choose a folder separate from your current data directory.');
   const entries=await fsp.readdir(root);
-  const evidence=['referrals','weekly-reports','Referral_Follow_Up.xlsx','initial-contact','new-patient-setup','exam-cancellations','waitlist'];
+  const evidence=['referrals','weekly-reports','monthly-reports','Referral_Follow_Up.xlsx','initial-contact','new-patient-setup','exam-cancellations','waitlist'];
   const looksLikeData=entries.some(name=>evidence.includes(name));
   if(entries.length&&!looksLikeData)throw new Error('This folder contains unrelated files. Choose an empty folder or an existing Clinic Tools data folder.');
   await checkWritable(root);
@@ -59,8 +60,7 @@ function manager(app,defaultDir){
     }
     // Remap only paths that pointed INSIDE the old data folder. External
     // Crystal PM/clinic workbooks must retain their original absolute paths.
-    for(const rel of ['weekly-reports/settings.json','initial-contact/settings.json',
-                      'exam-cancellations/settings.json','waitlist/settings.json']){
+    for(const rel of WORKBOOK_SETTINGS_FILES){
       const settingsPath=path.join(d.path,rel);
       if(!fs.existsSync(settingsPath))continue;
       let cfg=JSON.parse(await fsp.readFile(settingsPath,'utf8'));
