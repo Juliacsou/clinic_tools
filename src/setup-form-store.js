@@ -40,8 +40,38 @@ async function writeSetupFormStore(filePath, store, options = {}) {
   });
 }
 
+function makeFormConflictError(message, code = 'SETUP_FORM_CONFLICT') {
+  const err = new Error(message);
+  err.code = code;
+  return err;
+}
+
+function entryOwnsKey(entry, key) {
+  if (!entry || !key) return false;
+  if (entry.signature === key) return true;
+  return Array.isArray(entry.aliases) && entry.aliases.includes(key);
+}
+
+function findCollisions(entries, keys, excludeIdx = -1) {
+  const keySet = new Set((keys || []).filter(Boolean));
+  if (!keySet.size) return [];
+  const collisions = [];
+  for (let i = 0; i < entries.length; i++) {
+    if (i === excludeIdx) continue;
+    const e = entries[i];
+    if (!e) continue;
+    for (const k of keySet) {
+      if (entryOwnsKey(e, k)) {
+        collisions.push({ index: i, key: k });
+        break;
+      }
+    }
+  }
+  return collisions;
+}
+
 function findEntryIndex(entries, sig) {
-  if (!sig) return -1;
+  if (!sig || !sig.split('|')[0]) return -1;
   const exactMatches = [];
   for (let i = 0; i < entries.length; i++) {
     if (entries[i] && entries[i].signature === sig) exactMatches.push(i);
@@ -64,32 +94,48 @@ async function getSetupFormEntry(filePath, rec) {
   const store = await readSetupFormStore(filePath);
   const sig = setupFormSignature(rec);
   const idx = findEntryIndex(store.entries, sig);
+  if (idx === -2) {
+    throw makeFormConflictError('Multiple historical Initial Contact form records match this patient signature. Review before editing.');
+  }
   if (idx < 0) return null;
   return store.entries[idx].formData || null;
 }
 
 async function saveSetupFormEntry(filePath, rec, formData, options = {}) {
   if (!rec) throw new Error('New Patient Setup row was not found.');
+  const sig = setupFormSignature(rec);
+  if (!sig.split('|')[0]) {
+    throw new Error('Patient Name is required to associate an Initial Contact form.');
+  }
   return withFileLock(filePath, async () => {
     const store = await readSetupFormStore(filePath);
-    const sig = setupFormSignature(rec);
     const prevSig = options.previousSignature ? String(options.previousSignature) : '';
     const now = new Date().toISOString();
 
-    let idx = findEntryIndex(store.entries, sig);
-    if (idx === -2) {
-      throw new Error('Multiple historical Initial Contact form records match this patient signature. No record was overwritten.');
+    const sigIdx = findEntryIndex(store.entries, sig);
+    if (sigIdx === -2) {
+      throw makeFormConflictError('Multiple historical Initial Contact form records match this patient signature. No record was overwritten.');
     }
-    if (idx === -1 && prevSig && prevSig !== sig) {
-      const prevIdx = findEntryIndex(store.entries, prevSig);
-      if (prevIdx >= 0) idx = prevIdx;
+    const prevIdx = (prevSig && prevSig !== sig) ? findEntryIndex(store.entries, prevSig) : -1;
+    if (prevIdx === -2) {
+      throw makeFormConflictError('Multiple historical Initial Contact form records match the previous patient signature. No record was overwritten.');
+    }
+    if (sigIdx >= 0 && prevIdx >= 0 && sigIdx !== prevIdx) {
+      throw makeFormConflictError('Cannot save Initial Contact form: the updated patient signature collides with another existing patient record. No record was overwritten.');
     }
 
+    const idx = sigIdx >= 0 ? sigIdx : prevIdx;
     const existing = idx >= 0 ? store.entries[idx] : null;
     const aliasSet = new Set(Array.isArray(existing?.aliases) ? existing.aliases : []);
     if (existing?.signature && existing.signature !== sig) aliasSet.add(existing.signature);
     if (prevSig && prevSig !== sig) aliasSet.add(prevSig);
     aliasSet.delete(sig);
+
+    const candidateKeys = [sig, ...Array.from(aliasSet)];
+    const collisions = findCollisions(store.entries, candidateKeys, idx);
+    if (collisions.length) {
+      throw makeFormConflictError('Cannot save Initial Contact form: patient signature or alias collides with another existing record. No record was overwritten.');
+    }
 
     const entry = {
       ...(existing || {}),
@@ -111,6 +157,46 @@ async function saveSetupFormEntry(filePath, rec, formData, options = {}) {
   });
 }
 
+function planRelink(store, oldSig, newSig) {
+  if (!oldSig || !newSig || !oldSig.split('|')[0] || !newSig.split('|')[0] || oldSig === newSig) {
+    return { action: 'noop' };
+  }
+  const oldIdx = findEntryIndex(store.entries, oldSig);
+  if (oldIdx === -2) {
+    throw makeFormConflictError('Multiple historical Initial Contact form records match the previous patient signature. Relink aborted without overwriting any record.');
+  }
+  if (oldIdx < 0) return { action: 'missing' };
+
+  const conflictIdx = findEntryIndex(store.entries, newSig);
+  if (conflictIdx === -2 || (conflictIdx >= 0 && conflictIdx !== oldIdx)) {
+    throw makeFormConflictError('Cannot relink Initial Contact form: the new patient signature collides with another existing patient record. No record was overwritten.');
+  }
+
+  const entry = store.entries[oldIdx];
+  const aliasSet = new Set(Array.isArray(entry.aliases) ? entry.aliases : []);
+  if (entry.signature && entry.signature !== newSig) aliasSet.add(entry.signature);
+  aliasSet.add(oldSig);
+  aliasSet.delete(newSig);
+
+  const collisions = findCollisions(store.entries, [newSig, ...Array.from(aliasSet)], oldIdx);
+  if (collisions.length) {
+    throw makeFormConflictError('Cannot relink Initial Contact form: an alias collides with another existing patient record. No record was overwritten.');
+  }
+  return { action: 'relink', oldIdx, entry, aliases: Array.from(aliasSet) };
+}
+
+async function assertRelinkSafe(filePath, oldRec, newRec) {
+  const oldSig = setupFormSignature(oldRec);
+  const newSig = setupFormSignature(newRec);
+  if (!oldSig || !newSig || oldSig === newSig) return { ok: true, action: 'noop' };
+  return withFileLock(filePath, async () => {
+    if (!fs.existsSync(filePath)) return { ok: true, action: 'missing' };
+    const store = await readSetupFormStore(filePath);
+    const plan = planRelink(store, oldSig, newSig);
+    return { ok: true, action: plan.action };
+  });
+}
+
 async function relinkSetupFormEntry(filePath, oldRec, newRec, options = {}) {
   const oldSig = setupFormSignature(oldRec);
   const newSig = setupFormSignature(newRec);
@@ -118,27 +204,13 @@ async function relinkSetupFormEntry(filePath, oldRec, newRec, options = {}) {
   return withFileLock(filePath, async () => {
     if (!fs.existsSync(filePath)) return { changed: false };
     const store = await readSetupFormStore(filePath);
-    const oldIdx = findEntryIndex(store.entries, oldSig);
-    if (oldIdx < 0) return { changed: false };
+    const plan = planRelink(store, oldSig, newSig);
+    if (plan.action !== 'relink') return { changed: false };
 
-    const conflictIdx = findEntryIndex(store.entries, newSig);
-    if (conflictIdx >= 0 && conflictIdx !== oldIdx) {
-      return { changed: false, conflict: true };
-    }
-    if (conflictIdx === -2) {
-      return { changed: false, conflict: true };
-    }
-
-    const entry = store.entries[oldIdx];
-    const aliasSet = new Set(Array.isArray(entry.aliases) ? entry.aliases : []);
-    if (entry.signature && entry.signature !== newSig) aliasSet.add(entry.signature);
-    aliasSet.add(oldSig);
-    aliasSet.delete(newSig);
-
-    store.entries[oldIdx] = {
-      ...entry,
+    store.entries[plan.oldIdx] = {
+      ...plan.entry,
       signature: newSig,
-      aliases: Array.from(aliasSet),
+      aliases: plan.aliases,
       patientName: newRec.patientName || '',
       dob: newRec.dob || '',
       initialContactDate: newRec.initialContactDate || '',
@@ -156,5 +228,6 @@ module.exports = {
   writeSetupFormStore,
   getSetupFormEntry,
   saveSetupFormEntry,
+  assertRelinkSafe,
   relinkSetupFormEntry
 };

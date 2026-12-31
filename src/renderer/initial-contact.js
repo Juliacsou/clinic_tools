@@ -66,7 +66,15 @@ function setupUpdatePayloadFromForm(data) {
 
 async function saveInitialFormBackToSetup(rowNumber, data, guard = null) {
   const res = await window.clinicAPI.updateSetup(rowNumber, setupUpdatePayloadFromForm(data), guard);
-  await window.clinicAPI.saveSetupFormData(rowNumber, data, { previousSignature: res?.previousSignature || '' });
+  await window.clinicAPI.saveSetupFormData(res?.rowNumber || rowNumber, data, {
+    previousSignature: res?.previousSignature || '',
+    expectedSignature: res?.signature || '',
+    guard: res ? {
+      expectedFileHash: res.fileHash || '',
+      expectedRecordHash: res.recordHash || '',
+      expectedIdentity: res.identity || null
+    } : null
+  });
 }
 
 function renderInitialSuccess(data, pdf, trackingRes, setupRes = null, setupError = '', note = '', trackingError = '') {
@@ -153,7 +161,14 @@ async function v210EnsureSetupFromInitial(data) {
       ? data
       : { ...data, _referralRow: currentInitialContext.referralRow, _referralExpectedName: currentInitialContext.referralExpectedName || '', _referralExpectedDob: currentInitialContext.referralExpectedDob || '', _referralExpectedDate: currentInitialContext.referralExpectedDate || '' };
     const res = await window.clinicAPI.addSetupFromInitial(payload);
-    await window.clinicAPI.saveSetupFormData(res.rowNumber, payload);
+    await window.clinicAPI.saveSetupFormData(res.rowNumber, payload, {
+      expectedSignature: res?.signature || '',
+      guard: res ? {
+        expectedFileHash: res.fileHash || '',
+        expectedRecordHash: res.recordHash || '',
+        expectedIdentity: res.identity || null
+      } : null
+    });
     return { res, error: '', skipped: false };
   } catch (e) { return { res: null, error: errorMessage(e), skipped: false }; }
 }

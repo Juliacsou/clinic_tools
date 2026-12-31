@@ -274,7 +274,18 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
             verify: (checkWb) => { if (!(checkWb.getWorksheet('New Patient Setup') || checkWb.worksheets[0])) throw new Error('New Patient Setup verification failed.'); }
           });
         }
-        return { rowNumber: r, workbookPath: filePath, worksheet: ws.name, existing: true };
+        const finalHash = WorkbookIO.fileSha256(filePath);
+        const savedRec = setupRowToRecord(ws, headerMap, r, finalHash);
+        return {
+          rowNumber: r,
+          workbookPath: filePath,
+          worksheet: ws.name,
+          existing: true,
+          fileHash: finalHash,
+          recordHash: savedRec._recordHash,
+          identity: savedRec._identity,
+          signature: SetupFormStore.setupFormSignature(savedRec)
+        };
       }
       if (!data.scheduledOn) data = { ...data, scheduledOn: localTodayISO() };
       if (!data.amblyopiaStrabismus) data = { ...data, amblyopiaStrabismus: isAmblyopiaStrabismus(data) };
@@ -290,13 +301,23 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
         else value = excelCellValue(value);
         cell.value = value;
       }
-      await WorkbookIO.safeWriteWorkbook(filePath, wb, {
+      const writeRes = await WorkbookIO.safeWriteWorkbook(filePath, wb, {
         backupFn: () => backupSetupWorkbook(),
         beforeHash: fileHash,
         label: 'New Patient Setup workbook',
         verify: (checkWb) => { if (!(checkWb.getWorksheet('New Patient Setup') || checkWb.worksheets[0])) throw new Error('New Patient Setup verification failed.'); }
       });
-      return { rowNumber: target, workbookPath: filePath, worksheet: ws.name, existing: false };
+      const savedRec = setupRowToRecord(ws, headerMap, target, writeRes.fileHash);
+      return {
+        rowNumber: target,
+        workbookPath: filePath,
+        worksheet: ws.name,
+        existing: false,
+        fileHash: writeRes.fileHash,
+        recordHash: savedRec._recordHash,
+        identity: savedRec._identity,
+        signature: SetupFormStore.setupFormSignature(savedRec)
+      };
     });
   }
 
@@ -332,17 +353,40 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
         cell.value = value;
       }
       const newRec = setupRowToRecord(ws, headerMap, r, fileHash);
-      await WorkbookIO.safeWriteWorkbook(filePath, wb, {
-        backupFn: () => backupSetupWorkbook(),
-        beforeHash: fileHash,
-        expectedFileHash: effectiveExpectedHash,
-        label: 'New Patient Setup workbook',
-        verify: (checkWb) => { if (!(checkWb.getWorksheet('New Patient Setup') || checkWb.worksheets[0])) throw new Error('New Patient Setup verification failed.'); }
-      });
-      if (SetupFormStore.setupFormSignature(oldRec) !== SetupFormStore.setupFormSignature(newRec)) {
-        await SetupFormStore.relinkSetupFormEntry(paths.setupFormDataPath(), oldRec, newRec, { backupDir: paths.setupBackupsDir() });
+      const oldSig = SetupFormStore.setupFormSignature(oldRec);
+      const newSig = SetupFormStore.setupFormSignature(newRec);
+      const needsRelink = oldSig !== newSig;
+
+      const doWriteAndRelink = async () => {
+        if (needsRelink) {
+          // Validate sidecar store (corruption, collisions, ambiguity) BEFORE modifying Excel
+          await SetupFormStore.assertRelinkSafe(paths.setupFormDataPath(), oldRec, newRec);
+        }
+        const writeRes = await WorkbookIO.safeWriteWorkbook(filePath, wb, {
+          backupFn: () => backupSetupWorkbook(),
+          beforeHash: fileHash,
+          expectedFileHash: effectiveExpectedHash,
+          label: 'New Patient Setup workbook',
+          verify: (checkWb) => { if (!(checkWb.getWorksheet('New Patient Setup') || checkWb.worksheets[0])) throw new Error('New Patient Setup verification failed.'); }
+        });
+        if (needsRelink) {
+          await SetupFormStore.relinkSetupFormEntry(paths.setupFormDataPath(), oldRec, newRec, { backupDir: paths.setupBackupsDir() });
+        }
+        const savedRec = setupRowToRecord(ws, headerMap, r, writeRes.fileHash);
+        return {
+          rowNumber: r,
+          previousSignature: oldSig,
+          signature: newSig,
+          fileHash: writeRes.fileHash,
+          recordHash: savedRec._recordHash,
+          identity: savedRec._identity
+        };
+      };
+
+      if (needsRelink) {
+        return WorkbookIO.withFileLock(paths.setupFormDataPath(), doWriteAndRelink);
       }
-      return { rowNumber: r, previousSignature: SetupFormStore.setupFormSignature(oldRec) };
+      return doWriteAndRelink();
     });
   }
 
@@ -370,6 +414,84 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
     });
   }
 
+  function identityMatchesRecord(rec, expectedIdentity) {
+    if (!rec || !expectedIdentity || typeof expectedIdentity !== 'object') return false;
+    const keys = Object.keys(expectedIdentity);
+    if (!keys.length) return false;
+    for (const key of keys) {
+      const exp = WorkbookIO.normalizeText(expectedIdentity[key]);
+      const cur = WorkbookIO.normalizeText(rec._identity ? rec._identity[key] : rec[key]);
+      if (exp !== cur) return false;
+    }
+    return true;
+  }
+
+  function resolveValidatedSetupRecord(records, fileHash, rowNumber, formData, options = {}) {
+    const guard = WorkbookIO.normalizeGuard(options.guard, options) || {};
+    const expectedFileHash = guard.expectedFileHash || options.expectedFileHash || '';
+    const expectedRecordHash = guard.expectedRecordHash || options.expectedRecordHash || '';
+    const expectedIdentity = guard.expectedIdentity || options.expectedIdentity || null;
+    const expectedSignature = options.expectedSignature ? String(options.expectedSignature) : '';
+    const hasExplicitExpectation = !!(expectedRecordHash || expectedIdentity || expectedSignature);
+
+    const r = Number(rowNumber);
+    const recAtRow = Number.isInteger(r) ? (records.find(x => x._row === r) || null) : null;
+
+    if (hasExplicitExpectation) {
+      const rowMatchesRecord = !!(recAtRow &&
+        (!expectedRecordHash || recAtRow._recordHash === expectedRecordHash) &&
+        (!expectedIdentity || identityMatchesRecord(recAtRow, expectedIdentity)) &&
+        (!expectedSignature || SetupFormStore.setupFormSignature(recAtRow) === expectedSignature)
+      );
+      if (rowMatchesRecord && (!expectedFileHash || expectedFileHash === fileHash)) {
+        return recAtRow;
+      }
+
+      // If workbook changed or rows were reordered between Excel update and sidecar save,
+      // locate the intended patient strictly by validated identity without guessing on homonyms.
+      let candidates = [];
+      if (expectedRecordHash) {
+        candidates = records.filter(x => x._recordHash === expectedRecordHash);
+      }
+      if (!candidates.length && (expectedSignature || expectedIdentity)) {
+        candidates = records.filter(x => {
+          if (expectedSignature && SetupFormStore.setupFormSignature(x) !== expectedSignature) return false;
+          if (expectedIdentity && !identityMatchesRecord(x, expectedIdentity)) return false;
+          return !!WorkbookIO.normalizeText(x.patientName);
+        });
+      }
+      if (candidates.length === 1) {
+        return candidates[0];
+      }
+      if (candidates.length > 1) {
+        const err = new Error('Multiple New Patient Setup records match this patient after workbook changes. Refresh and try again; no form data was overwritten.');
+        err.code = 'ROW_CONFLICT';
+        throw err;
+      }
+      const err = new Error('The New Patient Setup row moved or changed before saving its Initial Contact form. Refresh and try again; no form data was overwritten.');
+      err.code = 'ROW_CONFLICT';
+      throw err;
+    }
+
+    if (!recAtRow) throw new Error('New Patient Setup row was not found.');
+    // Even without an explicit guard, refuse to associate mismatched patient formData with another patient's row.
+    const formName = WorkbookIO.normalizeText(formData && formData.patientName);
+    const rowName = WorkbookIO.normalizeText(recAtRow.patientName);
+    if (formName && rowName && formName !== rowName) {
+      const err = new Error('The selected New Patient Setup row belongs to a different patient. Refresh and try again; no form data was overwritten.');
+      err.code = 'ROW_CONFLICT';
+      throw err;
+    }
+    const formDob = WorkbookIO.normalizeDateKey(formData && formData.dob);
+    const rowDob = WorkbookIO.normalizeDateKey(recAtRow.dob);
+    if (formDob && rowDob && formDob !== rowDob) {
+      const err = new Error('The selected New Patient Setup row has a different date of birth. Refresh and try again; no form data was overwritten.');
+      err.code = 'ROW_CONFLICT';
+      throw err;
+    }
+    return recAtRow;
+  }
+
   async function getSetupFormData(rowNumber) {
     const rec = await getSetupRecord(rowNumber);
     if (!rec) return null;
@@ -377,11 +499,14 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
   }
 
   async function saveSetupFormData(rowNumber, formData, options = {}) {
-    const rec = await getSetupRecord(rowNumber);
-    if (!rec) throw new Error('New Patient Setup row was not found.');
-    return SetupFormStore.saveSetupFormEntry(paths.setupFormDataPath(), rec, formData, {
-      backupDir: paths.setupBackupsDir(),
-      previousSignature: options?.previousSignature || ''
+    const targetPath = paths.setupWorkbookPath();
+    return WorkbookIO.withFileLock(targetPath, async () => {
+      const { records, fileHash } = await listSetupRecords();
+      const rec = resolveValidatedSetupRecord(records, fileHash, rowNumber, formData, options);
+      return SetupFormStore.saveSetupFormEntry(paths.setupFormDataPath(), rec, formData, {
+        backupDir: paths.setupBackupsDir(),
+        previousSignature: options?.previousSignature || ''
+      });
     });
   }
 
