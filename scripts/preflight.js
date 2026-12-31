@@ -31,12 +31,22 @@ function localFile(from, relative) {
   const target=path.resolve(path.dirname(from), relative);
   return [target,target+'.js',target+'.json',path.join(target,'index.js')].some(f=>fs.existsSync(f)&&fs.statSync(f).isFile());
 }
+function isSupportedNodeVersion(version = process.versions.node) {
+  const [major, minor, patch] = String(version || '').replace(/^v/, '').split('.').map((n) => Number(n.replace(/[^0-9].*$/, '')));
+  if (!Number.isInteger(major) || !Number.isInteger(minor) || !Number.isInteger(patch)) return false;
+  if (major === 22) return minor > 22 || (minor === 22 && patch >= 2);
+  if (major === 24) return minor >= 15;
+  return major >= 26;
+}
 function auditProject(root=ROOT) {
   const errors=[],warnings=[],files=allFiles(root),has=relative=>fs.existsSync(path.join(root,relative));
+  if(!isSupportedNodeVersion(process.versions.node)) {
+    errors.push('Versao do Node.js incompativel com o lockfile ('+process.versions.node+'): use Node.js ^22.22.2, ^24.15.0 ou >=26.0.0.');
+  }
   let pkg;
   try {pkg=JSON.parse(fs.readFileSync(path.join(root,'package.json'),'utf8'));}
   catch(e){return {errors:['package.json: '+e.message],warnings,checked:0};}
-  for(const rel of ['BUILD_WINDOWS.bat','VALIDAR_SEM_BUILD.bat','scripts/audit-gate.js','scripts/preflight.js',
+  for(const rel of ['BUILD_WINDOWS.bat','VALIDAR_SEM_BUILD.bat','ATUALIZAR_RAPIDO.bat','scripts/audit-gate.js','scripts/preflight.js',
                     'src/main.js','src/preload.js','src/index.html','src/monthly-excel.js',
                     'src/monthly-legacy-excel.ps1','src/weekly-legacy-excel.ps1']) {
     if(!has(rel))errors.push('Arquivo essencial ausente: '+rel);
@@ -74,11 +84,11 @@ function auditProject(root=ROOT) {
   for(const item of build.extraResources||[])if(item.from&&!has(item.from))errors.push('extraResources source ausente: '+item.from);
   for(const item of build.asarUnpack||[])if(!item.includes('*')&&!has(item))errors.push('asarUnpack source ausente: '+item);
   if(!build.win?.target?.includes('portable'))errors.push('Target portatil Windows ausente');
-  for(const filename of ['VALIDAR_SEM_BUILD.bat','BUILD_WINDOWS.bat']) {
+  for(const filename of ['VALIDAR_SEM_BUILD.bat','BUILD_WINDOWS.bat','ATUALIZAR_RAPIDO.bat']) {
     const full=path.join(root,filename);
     if(!fs.existsSync(full))continue;
     const bat=fs.readFileSync(full,'utf8');
-    for(const required of ['scripts\\preflight.js','scripts\\audit-gate.js','npm install','test:all']){
+    for(const required of ['scripts\\preflight.js','scripts\\audit-gate.js','npm install','test:all','22.22.2']){
       if(!bat.includes(required))errors.push(filename+': comando esperado ausente: '+required);
     }
   }
@@ -93,4 +103,4 @@ function run() {
   console.log('Preflight: PASS ('+result.checked+' arquivos de texto, imports locais, sintaxe JS, HTML, manifest e BATs).');
 }
 if(require.main===module)run();
-module.exports={auditProject,forbiddenControls,allFiles};
+module.exports={auditProject,forbiddenControls,allFiles,isSupportedNodeVersion};

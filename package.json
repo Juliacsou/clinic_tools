@@ -6,6 +6,9 @@
   "author": "Visual Health and Learning Center",
   "license": "UNLICENSED",
   "private": true,
+  "engines": {
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
+  },
   "scripts": {
     "start": "electron .",
     "build:portable": "electron-builder --win portable",

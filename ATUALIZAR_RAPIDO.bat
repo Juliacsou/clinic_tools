@@ -7,8 +7,8 @@ echo Visual Health Clinic Tools v2.27.6 - Atualizacao Rapida
 echo ==========================================================
 where node >nul 2>nul || (echo ERRO: Node.js nao encontrado. & goto :error)
 where npm >nul 2>nul || (echo ERRO: npm nao encontrado. & goto :error)
-node -e "const v=process.versions.node.split('.').map(Number);process.exit(v[0]>22||(v[0]===22&&v[1]>=12)?0:1)"
-if errorlevel 1 (echo ERRO: use Node.js 22.12 ou superior. & goto :error)
+node -e "const [M,m,p]=process.versions.node.split('.').map(Number);const ok=(M===22&&(m>22||(m===22&&p>=2)))||(M===24&&m>=15)||M>=26;process.exit(ok?0:1)"
+if errorlevel 1 (echo ERRO: use Node.js 22.22.2+, 24.15.0+ ou 26+. & goto :error)
 
 if not exist "diagnostico_npm" mkdir "diagnostico_npm"
 if errorlevel 1 goto :error

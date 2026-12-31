@@ -4,7 +4,7 @@ Full Electron project for local clinic workflows (Referral Follow-Up,
 Initial Contact & New Patient Setup, Schedule Incomplete, Payment Tracking,
 Exam Cancelations, Waitlist, Weekly Report, and Monthly Report).
 
-WINDOWS (Node.js 22.12+):
+WINDOWS (Node.js 22.22.2+, 24.15.0+, or 26+):
 1. Extract or clone this repository to a directory, keeping the folder structure.
 2. Run VALIDAR_SEM_BUILD.bat to check integrity, dependencies, audit policy, and tests.
 3. If successful, run BUILD_WINDOWS.bat (or ATUALIZAR_RAPIDO.bat to pull, validate, and rebuild).
