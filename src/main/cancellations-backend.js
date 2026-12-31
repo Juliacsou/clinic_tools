@@ -6,6 +6,7 @@ const ExcelJS = require('exceljs');
 const WorkbookSettings = require('../workbook-settings');
 const WorkbookIO = require('../workbook-io');
 const CancellationFlow = require('../v224-workflows');
+const { resolveAuditActor } = require('./audit-user');
 const {
   normalizeHeader,
   hasValue,
@@ -39,12 +40,23 @@ const CANCELLATION_FIELDS = [
   { key: 'attempt3At', label: '3rd Contact - Date/Time', aliases: ['3rd contact - date/time'] },
   { key: 'attempt3Comment', label: '3rd Contact - Comment', aliases: ['3rd contact - comment'] },
   { key: 'closureReason', label: 'Closure Reason', aliases: ['closure reason'] },
-  { key: 'closedAt', label: 'Closed At', aliases: ['closed at'] }
+  { key: 'closedAt', label: 'Closed At', aliases: ['closed at'] },
+  { key: 'createdBy', label: 'Created By', aliases: ['created by'], audit: true },
+  { key: 'createdAt', label: 'Created At', aliases: ['created at'], audit: true },
+  { key: 'attempt1By', label: '1st Contact By', aliases: ['1st contact by'], audit: true },
+  { key: 'attempt1RecordedAt', label: '1st Contact Recorded At', aliases: ['1st contact recorded at'], audit: true },
+  { key: 'attempt2By', label: '2nd Contact By', aliases: ['2nd contact by'], audit: true },
+  { key: 'attempt2RecordedAt', label: '2nd Contact Recorded At', aliases: ['2nd contact recorded at'], audit: true },
+  { key: 'attempt3By', label: '3rd Contact By', aliases: ['3rd contact by'], audit: true },
+  { key: 'attempt3RecordedAt', label: '3rd Contact Recorded At', aliases: ['3rd contact recorded at'], audit: true },
+  { key: 'willNotRescheduleBy', label: 'Will Not Reschedule By', aliases: ['will not reschedule by'], audit: true },
+  { key: 'willNotRescheduleAt', label: 'Will Not Reschedule At', aliases: ['will not reschedule at'], audit: true }
 ];
 const CANCELLATION_DATE_KEYS = new Set(['originalAppointmentDate', 'cancellationDate', 'newAppointmentDate', 'lastFollowUpDate']);
 const CANCELLATION_NEW_FIELDS = CANCELLATION_FIELDS.slice(14);
+const CANCELLATION_AUDIT_KEYS = new Set(CANCELLATION_FIELDS.filter(f => f.audit).map(f => f.key));
 
-function registerCancellationsBackend({ ipcMain, dialog, shell, getMainWindow, paths, queueWrite }) {
+function registerCancellationsBackend({ ipcMain, dialog, shell, getMainWindow, paths, queueWrite, userSession }) {
   function getCancellationSettings() { return WorkbookSettings.readWorkbookSetting(paths.cancellationSettingsPath()); }
   async function saveCancellationSettings(settings) { await WorkbookSettings.writeWorkbookSetting(paths.cancellationSettingsPath(), settings); }
   async function analyzeCancellationWorkbook(filePath) { return analyzeWorkbookByFieldAliases(filePath, CANCELLATION_FIELDS); }
@@ -183,6 +195,7 @@ function registerCancellationsBackend({ ipcMain, dialog, shell, getMainWindow, p
   async function appendCancellation(data) {
     const filePath = currentCancellationWorkbookPath();
     return WorkbookIO.withFileLock(filePath, async () => {
+      const actor = resolveAuditActor(userSession);
       await ensureCancellationWorkbookSchema(filePath);
       const beforeHash = WorkbookIO.fileSha256(filePath);
       const analysis = await analyzeCancellationWorkbook(filePath);
@@ -207,7 +220,25 @@ function registerCancellationsBackend({ ipcMain, dialog, shell, getMainWindow, p
         }
         row.height = sourceRow.height;
       }
-      writeCancellationFields(row, analysis, data);
+      const cleanData = { ...(data || {}) };
+      for (const k of CANCELLATION_AUDIT_KEYS) delete cleanData[k];
+      if (actor.user) {
+        cleanData.createdBy = actor.user;
+        cleanData.createdAt = actor.at;
+        for (const n of [1, 2, 3]) {
+          if (hasValue(cleanData[`attempt${n}At`]) || hasValue(cleanData[`attempt${n}Comment`])) {
+            cleanData[`attempt${n}By`] = actor.user;
+            cleanData[`attempt${n}RecordedAt`] = actor.at;
+          }
+        }
+        const statusNorm = normalizeHeader(cleanData.followUpStatus || cleanData.status || '');
+        const reasonNorm = normalizeHeader(cleanData.closureReason || '');
+        if (['will not reschedule', 'closed / not interested', 'not interested'].includes(statusNorm) || reasonNorm === 'will not reschedule') {
+          cleanData.willNotRescheduleBy = actor.user;
+          cleanData.willNotRescheduleAt = actor.at;
+        }
+      }
+      writeCancellationFields(row, analysis, cleanData);
       await WorkbookIO.safeWriteWorkbook(filePath, wb, {
         backupFn: () => backupCancellationWorkbook(filePath),
         beforeHash,
@@ -221,13 +252,14 @@ function registerCancellationsBackend({ ipcMain, dialog, shell, getMainWindow, p
   async function updateCancellation(rowNumber, data, guardArg) {
     const filePath = currentCancellationWorkbookPath();
     return WorkbookIO.withFileLock(filePath, async () => {
+      const actor = resolveAuditActor(userSession);
       const guard = WorkbookIO.normalizeGuard(guardArg, data);
       const preMigrationHash = WorkbookIO.fileSha256(filePath);
-      const migration = await ensureCancellationWorkbookSchema(filePath);
-      const effectiveExpectedHash = migration.changed ? '' : (guard?.expectedFileHash || '');
-      if (migration.changed && guard?.expectedFileHash && preMigrationHash !== guard.expectedFileHash) {
+      if (guard?.expectedFileHash && preMigrationHash && preMigrationHash !== guard.expectedFileHash) {
         throw Object.assign(new Error('The cancellations workbook was modified externally or in another session since it was loaded. Refresh and review before saving.'), { code: 'WORKBOOK_CONFLICT' });
       }
+      const migration = await ensureCancellationWorkbookSchema(filePath);
+      const effectiveExpectedHash = migration.changed ? '' : (guard?.expectedFileHash || '');
       const beforeHash = WorkbookIO.fileSha256(filePath);
       const analysis = await analyzeCancellationWorkbook(filePath);
       ensureCancellationSchema(analysis);
@@ -246,28 +278,30 @@ function registerCancellationsBackend({ ipcMain, dialog, shell, getMainWindow, p
         guard: guard ? { ...guard, expectedFileHash: effectiveExpectedHash } : null,
         entityLabel: 'cancellation record'
       });
-      const merged = { ...original, ...data };
+      const cleanPatch = { ...(data || {}) };
+      for (const k of CANCELLATION_AUDIT_KEYS) delete cleanPatch[k];
+      const merged = { ...original, ...cleanPatch };
 
-      const explicitStatus = normalizeHeader(data.followUpStatus || data.status || '');
-      const explicitReason = normalizeHeader(data.closureReason || '');
-      const explicitResched = normalizeHeader(data.rescheduled || '');
+      const explicitStatus = normalizeHeader(cleanPatch.followUpStatus || cleanPatch.status || '');
+      const explicitReason = normalizeHeader(cleanPatch.closureReason || '');
+      const explicitResched = normalizeHeader(cleanPatch.rescheduled || '');
 
       if (explicitStatus === 'rescheduled' || explicitReason === 'rescheduled' || explicitResched === 'yes') {
         merged.followUpStatus = 'Rescheduled';
         merged.rescheduled = 'YES';
         merged.closureReason = 'Rescheduled';
-        merged.closedAt = data.closedAt || original.closedAt || new Date().toISOString();
-        if (data.newAppointmentDate !== undefined) merged.newAppointmentDate = data.newAppointmentDate;
+        merged.closedAt = cleanPatch.closedAt || original.closedAt || new Date().toISOString();
+        if (cleanPatch.newAppointmentDate !== undefined) merged.newAppointmentDate = cleanPatch.newAppointmentDate;
       } else if (['will not reschedule', 'closed / not interested', 'not interested'].includes(explicitStatus) || explicitReason === 'will not reschedule') {
         merged.followUpStatus = 'Will Not Reschedule';
         merged.rescheduled = 'NO';
         merged.closureReason = 'Will Not Reschedule';
-        merged.closedAt = data.closedAt || original.closedAt || new Date().toISOString();
+        merged.closedAt = cleanPatch.closedAt || original.closedAt || new Date().toISOString();
       } else if (explicitStatus === 'no answer after 3 attempts' || explicitReason === 'no answer after 3 attempts') {
         merged.followUpStatus = 'No Answer After 3 Attempts';
         merged.rescheduled = 'NO';
         merged.closureReason = 'No Answer After 3 Attempts';
-        merged.closedAt = data.closedAt || original.closedAt || new Date().toISOString();
+        merged.closedAt = cleanPatch.closedAt || original.closedAt || new Date().toISOString();
       } else if (['follow-up', 'follow up', 'needs follow-up', 'needs follow up', 'reopen', 'reopened'].includes(explicitStatus) || explicitReason === 'follow-up') {
         merged.followUpStatus = 'Follow-up';
         merged.rescheduled = 'NO';
@@ -292,11 +326,38 @@ function registerCancellationsBackend({ ipcMain, dialog, shell, getMainWindow, p
         }
       }
 
-      if (data.attempt1At !== undefined || data.attempt2At !== undefined || data.attempt3At !== undefined) {
+      if (cleanPatch.attempt1At !== undefined || cleanPatch.attempt2At !== undefined || cleanPatch.attempt3At !== undefined) {
         const latest = String(merged.attempt3At || merged.attempt2At || merged.attempt1At || '').trim();
         if (latest) {
           merged.lastFollowUpDate = latest.slice(0, 10);
         }
+      }
+
+      // Track contact attempt changes and Will Not Reschedule transition only when actually changed.
+      for (const n of [1, 2, 3]) {
+        const prevAt = String(original[`attempt${n}At`] || '').trim();
+        const nextAt = String(merged[`attempt${n}At`] || '').trim();
+        const prevCm = String(original[`attempt${n}Comment`] || '').trim();
+        const nextCm = String(merged[`attempt${n}Comment`] || '').trim();
+        if (!nextAt && !nextCm) {
+          if (prevAt || prevCm) {
+            merged[`attempt${n}By`] = '';
+            merged[`attempt${n}RecordedAt`] = '';
+          }
+        } else if (nextAt !== prevAt || nextCm !== prevCm) {
+          if (actor.user) {
+            merged[`attempt${n}By`] = actor.user;
+            merged[`attempt${n}RecordedAt`] = actor.at;
+          }
+        }
+      }
+      const wasWillNot = ['will not reschedule', 'closed / not interested'].includes(normalizeHeader(original.followUpStatus))
+        || normalizeHeader(original.closureReason) === 'will not reschedule';
+      const nowWillNot = normalizeHeader(merged.followUpStatus) === 'will not reschedule'
+        || normalizeHeader(merged.closureReason) === 'will not reschedule';
+      if (!wasWillNot && nowWillNot && actor.user) {
+        merged.willNotRescheduleBy = actor.user;
+        merged.willNotRescheduleAt = actor.at;
       }
 
       writeCancellationFields(ws.getRow(r), analysis, merged);
@@ -314,6 +375,7 @@ function registerCancellationsBackend({ ipcMain, dialog, shell, getMainWindow, p
   async function addCancellationAttempt(rowNumber, payload, guardArg) {
     const filePath = currentCancellationWorkbookPath();
     return WorkbookIO.withFileLock(filePath, async () => {
+      resolveAuditActor(userSession);
       const guard = WorkbookIO.normalizeGuard(guardArg, payload);
       const record = await getCancellationRecord(rowNumber);
       if (!record) throw new Error('Cancellation record not found.');
