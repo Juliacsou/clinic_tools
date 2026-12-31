@@ -4,6 +4,7 @@ const fs = require('fs');
 const {
   normalizeText,
   normalizeDateKey,
+  stripSensitivePaymentData,
   withFileLock,
   readJsonStrict,
   writeJsonAtomic
@@ -146,7 +147,7 @@ async function saveSetupFormEntry(filePath, rec, formData, options = {}) {
       initialContactDate: rec.initialContactDate || '',
       createdAt: existing?.createdAt || now,
       updatedAt: now,
-      formData: { ...(formData || {}) }
+      formData: stripSensitivePaymentData({ ...(formData || {}) })
     };
 
     if (idx >= 0) store.entries[idx] = entry;
@@ -214,6 +215,7 @@ async function relinkSetupFormEntry(filePath, oldRec, newRec, options = {}) {
       patientName: newRec.patientName || '',
       dob: newRec.dob || '',
       initialContactDate: newRec.initialContactDate || '',
+      formData: plan.entry.formData ? stripSensitivePaymentData(plan.entry.formData) : plan.entry.formData,
       updatedAt: new Date().toISOString()
     };
 

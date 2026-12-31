@@ -245,7 +245,105 @@ assert.ok(fastUpdateBat.includes('test:all'), 'ATUALIZAR_RAPIDO.bat must run tes
     }
     assert.equal(populatedTemplateRows, 0, 'Distributed Referral_Follow_Up.xlsx template must not contain populated rows');
 
-    console.log('Electron security, CSP, global hygiene, IPC parity, and path validation: PASS');
+    // 9. Payment card data must NEVER be persisted to JSON sidecar, Schedule Incomplete Excel, backups, or PDFs
+    const zlib = require('node:zlib');
+    const SetupFormStore = require('../src/setup-form-store');
+    const { registerIncompleteBackend, INCOMPLETE_HEADERS } = require('../src/main/incomplete-backend');
+    const dummyCardNumber = 'DUMMY-NOT-A-CARD-0000';
+    const dummyCardCode = 'DUMMY-CVV-000';
+    const dummyCardExp = '00/00';
+    const dummyCardHolder = 'DUMMY HOLDER';
+    const dummyCardZip = '00000';
+    const intakeWithDummyCard = {
+      date: '2026-04-05',
+      patientName: 'Fictional Payment Safety Kid',
+      age: '8',
+      dob: '2018-04-05',
+      parentName: 'Fictional Parent',
+      phone: '555-0199',
+      email: 'fictional@example.invalid',
+      doctorNotes: 'Preserved clinical note',
+      cardType: 'Visa',
+      cardNumber: dummyCardNumber,
+      cardExpiration: dummyCardExp,
+      cardholderName: dummyCardHolder,
+      cardZip: dummyCardZip,
+      cardCode: dummyCardCode
+    };
+
+    // 9a. Setup sidecar store & backups must strip all sensitive card fields
+    const sidecarTestPath = path.join(dataDir, 'new-patient-setup', 'initial-contact-data.json');
+    const sidecarBackupDir = path.join(dataDir, 'new-patient-setup', 'backups');
+    await SetupFormStore.saveSetupFormEntry(sidecarTestPath, {
+      patientName: intakeWithDummyCard.patientName,
+      dob: intakeWithDummyCard.dob,
+      initialContactDate: intakeWithDummyCard.date
+    }, intakeWithDummyCard, { backupDir: sidecarBackupDir });
+    const rawSidecar = fs.readFileSync(sidecarTestPath, 'utf8');
+    for (const secretVal of [dummyCardNumber, dummyCardCode, dummyCardExp, dummyCardHolder, dummyCardZip]) {
+      assert.equal(rawSidecar.includes(secretVal), false, `Sidecar JSON must not contain ${secretVal}`);
+    }
+    assert.ok(rawSidecar.includes('Preserved clinical note'), 'Non-card clinical notes must be preserved');
+
+    // 9b. Schedule Incomplete Excel (Form Data JSON column) must strip all sensitive card fields on add & update
+    fs.mkdirSync(path.join(dataDir, 'schedule-incomplete'), { recursive: true });
+    const incWb = new ExcelJS.Workbook();
+    incWb.addWorksheet('Schedule Incomplete').addRow(INCOMPLETE_HEADERS);
+    await incWb.xlsx.writeFile(paths.defaultIncompleteWorkbookPath());
+    registerIncompleteBackend({ ...ctx, markMatchingReferralScheduled: async () => ({ matched: false }) });
+
+    const addedInc = await mock.invoke('incomplete:add', intakeWithDummyCard, 'Needs callback');
+    await mock.invoke('incomplete:update', addedInc.rowNumber, { formData: { ...intakeWithDummyCard, doctorNotes: 'Updated note' } });
+    const incReadWb = new ExcelJS.Workbook();
+    await incReadWb.xlsx.readFile(paths.defaultIncompleteWorkbookPath());
+    const incWs = incReadWb.getWorksheet('Schedule Incomplete');
+    const jsonCol = INCOMPLETE_HEADERS.indexOf('Form Data JSON') + 1;
+    const storedJson = String(incWs.getCell(addedInc.rowNumber, jsonCol).value || '');
+    for (const secretVal of [dummyCardNumber, dummyCardCode, dummyCardExp, dummyCardHolder, dummyCardZip]) {
+      assert.equal(storedJson.includes(secretVal), false, `Schedule Incomplete Excel JSON must not contain ${secretVal}`);
+    }
+    assert.ok(storedJson.includes('Updated note'));
+
+    // 9c. Generated Initial Contact PDF must NOT contain dummy card number or security code in any stream
+    fs.mkdirSync(paths.initialFormsDir(), { recursive: true });
+    const exportPdfPath = path.join(tmp, 'exported-fictional-initial.pdf');
+    const pdfMock = createMockIpc();
+    registerInitialBackend({
+      ...ctx,
+      ipcMain: pdfMock.ipcMain,
+      dialog: {
+        showOpenDialog: async () => ({ canceled: true }),
+        showSaveDialog: async () => ({ canceled: false, filePath: exportPdfPath })
+      }
+    });
+    const genRes = await pdfMock.invoke('initial:generate-pdf', intakeWithDummyCard);
+    assert.ok(genRes && fs.existsSync(genRes.localPath) && fs.existsSync(exportPdfPath));
+    for (const pdfFile of [genRes.localPath, exportPdfPath]) {
+      const pdfBytes = fs.readFileSync(pdfFile);
+      const latin = pdfBytes.toString('latin1');
+      let allDecoded = latin;
+      for (const m of latin.matchAll(/stream\r?\n([\s\S]*?)\r?\nendstream/g)) {
+        try {
+          const inflated = zlib.inflateSync(Buffer.from(m[1], 'latin1')).toString('latin1');
+          allDecoded += '\n' + inflated;
+          for (const hm of inflated.matchAll(/<([0-9A-Fa-f]{4,})>/g)) {
+            allDecoded += '\n' + Buffer.from(hm[1], 'hex').toString('latin1');
+          }
+        } catch {}
+      }
+      assert.ok(allDecoded.includes('Fictional Payment Safety Kid'), 'Generated PDF must still include patient name');
+      for (const secretVal of [dummyCardNumber, dummyCardCode, dummyCardHolder]) {
+        assert.equal(allDecoded.includes(secretVal), false, `Generated PDF ${path.basename(pdfFile)} must not contain ${secretVal}`);
+      }
+    }
+
+    // 9d. Weave deposit status flow in renderer must remain intact
+    const initialContactSrc = read('src/renderer/initial-contact.js');
+    for (const depositChip of ['YES via link', 'YES via cc', 'NO/FES']) {
+      assert.ok(initialContactSrc.includes(depositChip), `Weave/Payment deposit option missing: ${depositChip}`);
+    }
+
+    console.log('Electron security, CSP, global hygiene, IPC parity, template hygiene, payment redaction, and path validation: PASS');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

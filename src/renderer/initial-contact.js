@@ -352,8 +352,9 @@ function renderInitialForm(prefill = {}, context = {}) {
     const reason = await window.UX.askReason({ title: 'Why did the schedule not get completed?', message: 'This is saved with the patient in Schedule Incomplete so you know what to say when you call back.', label: 'Reason', placeholder: 'For example: needs to check work schedule, call back Friday afternoon.', value: priorReason, confirmLabel: 'Save to Schedule Incomplete' });
     if (reason === null) return;
     try {
-      if (context.incompleteRow) await window.clinicAPI.updateIncomplete(context.incompleteRow, { formData: data, status: 'Follow-up', comments: reason }, context.incompleteGuard || null);
-      else await window.clinicAPI.addIncomplete(data, reason);
+      const safeData = familyWithoutCardData(data);
+      if (context.incompleteRow) await window.clinicAPI.updateIncomplete(context.incompleteRow, { formData: safeData, status: 'Follow-up', comments: reason }, context.incompleteGuard || null);
+      else await window.clinicAPI.addIncomplete(safeData, reason);
       showToast('Patient saved to Schedule Incomplete.');
       renderScheduleIncompleteLanding();
     } catch (err) { showToast(errorMessage(err), 'error'); }
@@ -363,7 +364,7 @@ function renderInitialForm(prefill = {}, context = {}) {
     try {
       normalizeDates(data, [['date', 'Date'], ['dob', 'D.O.B.'], ['youngExamDate', 'Young Child Exam Date'], ['devExamDate', 'Exam Date'], ['parentMeetingDate', 'Parent Meeting Date'], ['waitlistDate', 'Waitlist Date']]);
       normalizeTimes(data, [['youngExamTime', 'Exam Time'], ['devExamTime', 'Exam Time'], ['parentMeetingTime', 'Parent Meeting Time']]);
-      await saveInitialFormBackToSetup(context.setupRow, data, context.setupGuard || null);
+      await saveInitialFormBackToSetup(context.setupRow, familyWithoutCardData(data), context.setupGuard || null);
       showToast('New Patient Setup information updated.');
       renderSetupLanding(context.setupRow);
     } catch (err) { showToast(errorMessage(err), 'error'); }
@@ -376,13 +377,14 @@ function renderInitialForm(prefill = {}, context = {}) {
       normalizeTimes(data, [['youngExamTime', 'Exam Time'], ['devExamTime', 'Exam Time'], ['parentMeetingTime', 'Parent Meeting Time']]);
     } catch (err) { showToast(errorMessage(err), 'error'); return; }
     data.devExamType = normalizeExamType(data.devExamType);
-    currentInitialForm = data;
+    const safeData = familyWithoutCardData(data);
+    currentInitialForm = safeData;
     if (allowSiblings && family.patients.length > 1) {
       family.patients[family.index] = data;
       family.patients = InitialFamily.syncShared(family.patients, data);
       let patients;
       try {
-        patients = family.patients.map(normalizeFamilyPatient);
+        patients = family.patients.map(normalizeFamilyPatient).map(familyWithoutCardData);
         InitialFamily.collectNames(patients);
       } catch (err) { showToast(errorMessage(err), 'error'); return; }
       const button = e.currentTarget.querySelector('[type=submit]');
@@ -396,7 +398,7 @@ function renderInitialForm(prefill = {}, context = {}) {
           const child = patients[i], pdf = exported.files[i];
           let waitlistError = '';
           try { await saveInitialWaitlistIfNeeded(child); } catch (err) { waitlistError = errorMessage(err); }
-          const setup = await v210EnsureSetupFromInitial(familyWithoutCardData(child));
+          const setup = await v210EnsureSetupFromInitial(child);
           entries.push({ data: child, pdf, setup, waitlistError });
         }
         currentInitialForm = patients[0];
@@ -411,8 +413,8 @@ function renderInitialForm(prefill = {}, context = {}) {
     }
     if (context.setupRow) {
       try {
-        await saveInitialFormBackToSetup(context.setupRow, data, context.setupGuard || null);
-        const result = await window.clinicAPI.generateInitialPdf(data);
+        await saveInitialFormBackToSetup(context.setupRow, safeData, context.setupGuard || null);
+        const result = await window.clinicAPI.generateInitialPdf(safeData);
         if (!result) { showToast('New Patient Setup was updated, but no new PDF was generated.'); renderSetupLanding(context.setupRow); return; }
         showToast('New Patient Setup updated and new PDF generated.');
         renderSetupLanding(context.setupRow);
@@ -420,18 +422,18 @@ function renderInitialForm(prefill = {}, context = {}) {
       return;
     }
     try {
-      const result = await window.clinicAPI.generateInitialPdf(data);
+      const result = await window.clinicAPI.generateInitialPdf(safeData);
       if (!result) return;
       generatedInitialPdf = result;
       let waitlistResult = null;
-      try { waitlistResult = await saveInitialWaitlistIfNeeded(data); } catch (waitErr) { showToast(`PDF generated, but Waitlist could not be updated: ${errorMessage(waitErr)}`, 'error'); return; }
-      const setup = await v210EnsureSetupFromInitial(data);
+      try { waitlistResult = await saveInitialWaitlistIfNeeded(safeData); } catch (waitErr) { showToast(`PDF generated, but Waitlist could not be updated: ${errorMessage(waitErr)}`, 'error'); return; }
+      const setup = await v210EnsureSetupFromInitial(safeData);
       currentInitialContext = { ...currentInitialContext, createdSetup: setup, waitlistResult };
-      if (context.incompleteRow && (data.devExamDate || data.youngExamDate)) {
-        try { await window.clinicAPI.updateIncomplete(context.incompleteRow, { status: 'Scheduled', formData: data }, context.incompleteGuard || null); } catch {}
+      if (context.incompleteRow && (safeData.devExamDate || safeData.youngExamDate)) {
+        try { await window.clinicAPI.updateIncomplete(context.incompleteRow, { status: 'Scheduled', formData: safeData }, context.incompleteGuard || null); } catch {}
       }
       if (setup.error) showToast(`PDF generated, but New Patient Setup could not be saved: ${setup.error}`, 'error');
-      renderInitialTracking(data, result, setup);
+      renderInitialTracking(safeData, result, setup);
     } catch (err) { showToast(errorMessage(err), 'error'); }
   };
 }

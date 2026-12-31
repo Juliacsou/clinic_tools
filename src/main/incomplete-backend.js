@@ -214,23 +214,24 @@ function registerIncompleteBackend({ ipcMain, dialog, shell, getMainWindow, path
       if (matches.length === 1) {
         return updateIncompleteRecord(matches[0].row, { formData, comments: comments || matches[0].rec.comments, status: matches[0].rec.status });
       }
+      const safeFormData = WorkbookIO.stripSensitivePaymentData(formData);
       const r = ws.rowCount + 1;
       const now = new Date();
       const values = {
-        'Date': formData.date ? toExcelDate(formData.date, false) : now,
+        'Date': safeFormData.date ? toExcelDate(safeFormData.date, false) : now,
         'Patient Name': name,
-        'Age': hasValue(formData.age) ? Number(formData.age) : null,
-        'DOB': formData.dob ? toExcelDate(formData.dob, false) : null,
-        'Parent Name': formData.parentName || '',
-        'Phone': formData.phone || '',
-        'Email': formData.email || '',
-        'Grade': formData.grade || '',
-        'Referral Source': formData.referralSource || '',
-        'Amblyopia/Strabismus': isAmblyopiaStrabismus(formData),
+        'Age': hasValue(safeFormData.age) ? Number(safeFormData.age) : null,
+        'DOB': safeFormData.dob ? toExcelDate(safeFormData.dob, false) : null,
+        'Parent Name': safeFormData.parentName || '',
+        'Phone': safeFormData.phone || '',
+        'Email': safeFormData.email || '',
+        'Grade': safeFormData.grade || '',
+        'Referral Source': safeFormData.referralSource || '',
+        'Amblyopia/Strabismus': isAmblyopiaStrabismus(safeFormData),
         'Status': 'Follow-up',
         'Comments': comments || '',
         'Last Updated': now.toISOString(),
-        'Form Data JSON': JSON.stringify(formData)
+        'Form Data JSON': JSON.stringify(safeFormData)
       };
       for (const h of INCOMPLETE_HEADERS) {
         const cell = ws.getCell(r, headerMap[h]);
@@ -257,7 +258,9 @@ function registerIncompleteBackend({ ipcMain, dialog, shell, getMainWindow, path
         date: current.date, patientName: current.patientName, age: current.age, dob: current.dob,
         parentName: current.parentName, phone: current.phone, email: current.email, grade: current.grade, referralSource: current.referralSource
       };
-      const formData = patch.formData ? { ...fallback, ...current.formData, ...patch.formData } : current.formData;
+      const formData = patch.formData
+        ? WorkbookIO.stripSensitivePaymentData({ ...fallback, ...current.formData, ...patch.formData })
+        : WorkbookIO.stripSensitivePaymentData(current.formData);
       const set = (h, v) => { ws.getCell(r, headerMap[h]).value = v === undefined ? null : v; };
       if (patch.status !== undefined) {
         if (!['Follow-up', 'No Answer', 'Scheduled', 'Will Not Schedule', 'Incomplete'].includes(patch.status)) {

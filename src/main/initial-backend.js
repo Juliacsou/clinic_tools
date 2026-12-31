@@ -393,12 +393,8 @@ function registerInitialBackend({ ipcMain, dialog, shell, getMainWindow, paths, 
     drawTextFit(p2, formatPdfTime(formData.parentMeetingTime), 370, 422, 196, { font, size: 10.5 });
     drawCheck(p2, !!formData.devWaitingList, 465, 403, font);
     drawTextFit(p2, formData.email, 259, 343, 100, { font, size: 9.5 });
-    drawTextFit(p2, formData.cardType, 52, 243, 68, { font, size: 10 });
-    drawTextFit(p2, formData.cardNumber, 179, 243, 212, { font, size: 10 });
-    drawTextFit(p2, formData.cardExpiration, 468, 243, 75, { font, size: 10 });
-    drawTextFit(p2, formData.cardholderName, 48, 191, 145, { font, size: 10 });
-    drawTextFit(p2, formData.cardZip, 238, 191, 143, { font, size: 10 });
-    drawTextFit(p2, formData.cardCode, 455, 191, 78, { font, size: 10 });
+    // Security: never write payment card numbers, security codes, or cardholder fields into PDFs.
+    // Deposits are processed via Weave / authorized terminal and recorded only by status in Payment Tracking.
     drawTextFit(p3, formData.vtCostPerSession, 460, 488, 32, { font, size: 10 });
     const outBytes = await pdf.save();
     await fsp.writeFile(outputPath, outBytes);
