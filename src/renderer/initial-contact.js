@@ -367,7 +367,7 @@ function normalizeFamilyPatient(data) {
 function familyIntakeHtml(session, allowSiblings) {
   if (!allowSiblings) return '';
   const links = session.patients.map((p, i) => `<button type="button" class="family-patient-tab ${i === session.index ? 'active' : ''}" data-family-index="${i}" aria-current="${i === session.index ? 'page' : 'false'}">${esc(p.patientName || `Patient ${i + 1}`)}</button>`).join('');
-  return `<section class="family-intake-bar" aria-label="Patients in this family"><div class="family-intake-top"><div><strong>Patients in this call</strong><p>Parent contact details are shared. Exams and concerns are saved separately for each child.</p></div><button type="button" class="btn btn-primary" id="addInitialSibling" ${session.patients.length >= 8 ? 'disabled' : ''}>+ Add Sibling</button></div><div class="family-intake-tabs">${links}</div>${session.patients.length > 1 ? `<div class="family-intake-bottom"><span>Editing patient ${session.index + 1} of ${session.patients.length}</span><button type="button" class="btn btn-ghost btn-sm" id="removeInitialSibling">Remove this patient</button></div>` : ''}</section>`;
+  return `<section class="family-intake-bar" aria-label="Patients in this family"><div class="family-intake-top"><div><strong>Patients in this call</strong><p>Parent contact details start from the first patient and can be edited separately for each child. Exams and concerns are saved per patient.</p></div><button type="button" class="btn btn-primary" id="addInitialSibling" ${session.patients.length >= 8 ? 'disabled' : ''}>+ Add Sibling</button></div><div class="family-intake-tabs">${links}</div>${session.patients.length > 1 ? `<div class="family-intake-bottom"><span>Editing patient ${session.index + 1} of ${session.patients.length}</span><button type="button" class="btn btn-ghost btn-sm" id="removeInitialSibling">Remove this patient</button></div>` : ''}</section>`;
 }
 
 function renderInitialFamilyTracking(entries) {
@@ -642,7 +642,7 @@ function renderInitialForm(prefill = {}, context = {}) {
       if (family.patients.length >= 8) { showToast('Maximum of eight patients per family.', 'error'); return; }
       ensureCoherentAdminFields();
       saveActiveSibling(family);
-      const sibling = InitialFamily.makeSibling(family.patients[family.index]);
+      const sibling = InitialFamily.makeSibling(family.patients[0]);
       family.patients.push(sibling);
       family.index = family.patients.length - 1;
       renderInitialForm(sibling, { ...context, familySession: family });
