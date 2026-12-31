@@ -431,9 +431,10 @@ function createInteractiveDomStub() {
     assert.equal(setupMaya.schedulingNotes, 'INCOMPLETE-NOTE-MARKER: Mom prefers Tuesdays after 10am.');
 
     // ------------------------------------------------------------------
-    // 5. Family / sibling intake: distinct admin fields per member, sharedFields untouched
+    // 5. Family / sibling intake: distinct admin & contact fields per member, shared date/referralSource preserved
     // ------------------------------------------------------------------
-    assert.deepEqual(InitialFamily.sharedFields, ['date', 'parentName', 'phone', 'email', 'referralSource'], 'Stage 1 must not alter family sharedFields');
+    assert.deepEqual(InitialFamily.sharedFields, ['date', 'referralSource'], 'Only date and referralSource remain synchronized across family members');
+    assert.deepEqual(InitialFamily.initialContactDefaults, ['parentName', 'phone', 'email'], 'Contact fields are initial editable defaults per member');
     const sib1 = {
       date: '2026-04-14',
       patientName: 'Noah Family',
@@ -456,6 +457,9 @@ function createInteractiveDomStub() {
       schedulingNotes: 'SIB1-NOTE: Needs extra breaks.'
     };
     const sib2Base = InitialFamily.makeSibling(sib1);
+    assert.equal(sib2Base.parentName, 'Pat Family', 'New sibling receives initial Parent Name from first patient');
+    assert.equal(sib2Base.phone, '555-0105', 'New sibling receives initial Phone from first patient');
+    assert.equal(sib2Base.email, 'pat.family@example.invalid', 'New sibling receives initial Email from first patient');
     assert.equal(sib2Base.firstName, undefined, 'Sibling must not inherit firstName');
     assert.equal(sib2Base.birthSex, undefined, 'Sibling must not inherit birthSex');
     assert.equal(sib2Base.schedulingNotes, undefined, 'Sibling must not inherit schedulingNotes');
@@ -467,6 +471,9 @@ function createInteractiveDomStub() {
       birthSex: 'Female',
       age: '4',
       dob: '2022-04-02',
+      parentName: 'Alex Family',
+      phone: '555-0205',
+      email: 'alex.family@example.invalid',
       youngExamType: 'Young Child',
       youngExamDate: '2026-06-05',
       youngExamTime: '11:00',
@@ -475,9 +482,14 @@ function createInteractiveDomStub() {
       pcTypeRequest: '',
       schedulingNotes: 'SIB2-NOTE: Same-day morning with brother.'
     };
-    const syncedFamily = InitialFamily.syncShared([sib1, sib2], { ...sib1, phone: '555-7777' });
+    const syncedFamily = InitialFamily.syncShared(
+      [{ ...sib1, phone: '555-7777', referralSource: 'Updated Family Ref' }, sib2],
+      { ...sib1, phone: '555-7777', referralSource: 'Updated Family Ref' }
+    );
+    assert.equal(syncedFamily[0].referralSource, 'Updated Family Ref');
+    assert.equal(syncedFamily[1].referralSource, 'Updated Family Ref');
     assert.equal(syncedFamily[0].phone, '555-7777');
-    assert.equal(syncedFamily[1].phone, '555-7777');
+    assert.equal(syncedFamily[1].phone, '555-0205', 'Sibling phone must stay independent when first patient phone changes');
     assert.equal(syncedFamily[0].firstName, 'Noah');
     assert.equal(syncedFamily[1].firstName, 'Chloe');
     assert.equal(syncedFamily[0].examDoctor, 'Dr. McDermed');

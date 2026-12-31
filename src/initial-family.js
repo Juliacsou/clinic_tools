@@ -1,22 +1,28 @@
-/* Initial Contact family intake: keep each child independent while sharing caller information. */
+/* Initial Contact family intake: keep each child independent while sharing call metadata and copying initial contact defaults from the first patient. */
 (function (root, factory) {
   const api = factory();
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (root) root.InitialFamily = api;
 })(typeof window !== 'undefined' ? window : null, function () {
   'use strict';
-  const sharedFields = Object.freeze(['date', 'parentName', 'phone', 'email', 'referralSource']);
+  // Truly shared call-level fields synchronized across all family members.
+  const sharedFields = Object.freeze(['date', 'referralSource']);
+  // Contact fields prefilled from the first patient when adding a new member, then edited independently per patient.
+  const initialContactDefaults = Object.freeze(['parentName', 'phone', 'email']);
   // Keep appointments, concerns, diagnoses and payment card details per patient.
   const privateCardFields = Object.freeze(['cardType','cardNumber','cardExpiration','cardholderName','cardZip','cardCode']);
   function makeSibling(source) {
-    const entry = { scriptVariant: source.scriptVariant || 'standard' };
-    for (const key of sharedFields) entry[key] = source[key] || '';
+    const src = source || {};
+    const entry = { scriptVariant: src.scriptVariant || 'standard' };
+    for (const key of sharedFields) entry[key] = src[key] || '';
+    for (const key of initialContactDefaults) entry[key] = src[key] || '';
     return entry;
   }
   function syncShared(patients, source) {
+    const src = source || {};
     return patients.map(patient => {
       const result = { ...patient };
-      for (const key of sharedFields) result[key] = source[key] || '';
+      for (const key of sharedFields) result[key] = src[key] || '';
       return result;
     });
   }
@@ -33,5 +39,5 @@
       keys.add(key);
     }
   }
-  return { sharedFields, privateCardFields, makeSibling, syncShared, collectNames };
+  return { sharedFields, initialContactDefaults, privateCardFields, makeSibling, syncShared, collectNames };
 });
