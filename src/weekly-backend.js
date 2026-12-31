@@ -8,6 +8,7 @@ const ahead=require('./weekly-ahead');
 const slots=require('./weekly-slots');
 const excel=require('./weekly-excel');
 const history=require('./weekly-history');
+const WorkbookIO=require('./workbook-io');
 const {AUTO_COLS,MANUAL_COLS,computeMetrics,periods,isoDate}=core;
 const EDITABLE=new Set([...AUTO_COLS,...MANUAL_COLS,'Q']);
 const TYPES=new Set(['VDE Doctor-Tech','VIP Doctor-Tech','VDE Doctor Only','VIP Doctor Only','NP 99203','EP 99213','Patient Consultation','Virtual Orientation','Office VT','Virtual VT','Home Maintenance','Follow-Up','Office Follow-Up']);
@@ -140,17 +141,20 @@ module.exports=function registerWeekly({ipcMain,dialog,shell,mainWindow,dataDir,
  });
  ipcMain.handle('weekly:write-workbook',(_,payload,fileVersion)=>queueWrite(async()=>{
   const d=sanitizeDraft(payload),s=setting();if(!s.workbookPath)throw new Error('Connect Weekly Reports in Settings.');
-  excel.requireFile(s.workbookPath);if(!fileVersion||excel.sha256(s.workbookPath)!==fileVersion)throw new Error('The Excel file has changed. Review the update again.');
-  const updates=makeUpdates(d);if(!Object.keys(updates).length)throw new Error('Nothing to save to Excel.');
-  const before=await excel.inspect(s.workbookPath,d.weekEnding);
-  if(!before.exists&&before.latestDate&&d.weekEnding<before.latestDate)throw new Error('Cannot append an older week. Add its row to Excel first.');
-  const backupDir=path.join(folder(),'backups');await fsp.mkdir(backupDir,{recursive:true});
-  const suffix=path.extname(s.workbookPath).toLowerCase(),stamp=new Date().toISOString().replace(/[-:TZ.]/g,'');
-  const backup=path.join(backupDir,`Weekly_before_${d.weekEnding}_${stamp}${suffix}`);await fsp.copyFile(s.workbookPath,backup);
-  try{
-   const result=await excel.write(s.workbookPath,d.weekEnding,updates);
-   const store=readJson(draftFile(),{}),now=new Date().toISOString();store[d.weekEnding]={...d,savedAt:now,exportedAt:now,excelRow:result.row};await atomic(draftFile(),store);
-   return {row:result.row,backup,workbookPath:s.workbookPath,columns:Object.keys(updates),rowAction:result.rowAction||'update-existing'};
-  }catch(e){throw new Error('The Excel file was not updated successfully. A backup is available. '+e.message);}
+  excel.requireFile(s.workbookPath);
+  return WorkbookIO.withFileLock(s.workbookPath,async()=>{
+   if(!fileVersion||excel.sha256(s.workbookPath)!==fileVersion)throw new Error('The Excel file has changed. Review the update again.');
+   const updates=makeUpdates(d);if(!Object.keys(updates).length)throw new Error('Nothing to save to Excel.');
+   const before=await excel.inspect(s.workbookPath,d.weekEnding);
+   if(!before.exists&&before.latestDate&&d.weekEnding<before.latestDate)throw new Error('Cannot append an older week. Add its row to Excel first.');
+   const backupDir=path.join(folder(),'backups');await fsp.mkdir(backupDir,{recursive:true});
+   const suffix=path.extname(s.workbookPath).toLowerCase(),stamp=new Date().toISOString().replace(/[-:TZ.]/g,'');
+   const backup=path.join(backupDir,`Weekly_before_${d.weekEnding}_${stamp}${suffix}`);await fsp.copyFile(s.workbookPath,backup);
+   try{
+    const result=await excel.write(s.workbookPath,d.weekEnding,updates);
+    const store=readJson(draftFile(),{}),now=new Date().toISOString();store[d.weekEnding]={...d,savedAt:now,exportedAt:now,excelRow:result.row};await atomic(draftFile(),store);
+    return {row:result.row,backup,workbookPath:s.workbookPath,columns:Object.keys(updates),rowAction:result.rowAction||'update-existing'};
+   }catch(e){throw new Error('The Excel file was not updated successfully. A backup is available. '+e.message);}
+  });
  }));
 };

@@ -292,6 +292,7 @@
       tabs, activeTab: tab || (isThanks(r) ? 'next' : closed ? 'info' : 'contact'),
       footer: '<button type="button" class="btn btn-danger" id="deleteReferralBtn">Delete referral</button><span class="spacer"></span><button type="button" class="btn" data-close>Close</button>',
       onMount: (root) => {
+        const guard = UX.rowGuard(r);
         const reopen = async (t) => { markClean(); await renderReferralHome(); openReferralDrawer(rowNumber, t); };
         $('#startInitialBtn', root).onclick = () => {
           closeDrawer(true);
@@ -309,17 +310,25 @@
             doctorStrabismus: isAmb,
             amblyopiaStrabismus: isAmb ? 'Yes' : 'No',
             nonDoctorNotes: r['Patient/Parent Concerns or Symptoms'] || '',
-            _referralRow: rowNumber
-          }, { referralRow: rowNumber });
+            _referralRow: rowNumber,
+            _referralExpectedName: r['Patient Name'] || '',
+            _referralExpectedDob: r['DOB'] || '',
+            _referralExpectedDate: r['Date'] || ''
+          }, {
+            referralRow: rowNumber,
+            referralExpectedName: r['Patient Name'] || '',
+            referralExpectedDob: r['DOB'] || '',
+            referralExpectedDate: r['Date'] || ''
+          });
         };
         $('#editBtn', root).onclick = () => { closeDrawer(true); window.renderReferralForm(rowNumber); };
         const sch = $('#scheduleBtn', root);
-        if (sch) sch.onclick = async () => { if (!await UX.confirm({ title: 'Mark as scheduled?', message: `${r['Patient Name']} will move to “Scheduled or not booking”.`, confirmLabel: 'Mark as scheduled' })) return; try { await api().setBookingStatus(rowNumber, 'Scheduled'); showToast('Marked as scheduled.'); reopen('info'); } catch (e) { showToast(errorMessage(e), 'error'); } };
+        if (sch) sch.onclick = async () => { if (!await UX.confirm({ title: 'Mark as scheduled?', message: `${r['Patient Name']} will move to “Scheduled or not booking”.`, confirmLabel: 'Mark as scheduled' })) return; try { await api().setBookingStatus(rowNumber, 'Scheduled', guard); showToast('Marked as scheduled.'); reopen('info'); } catch (e) { showToast(errorMessage(e), 'error'); } };
         const fol = $('#followBtn', root);
-        if (fol) fol.onclick = async () => { try { await api().setBookingStatus(rowNumber, ''); showToast('Returned to follow-up.'); reopen('contact'); } catch (e) { showToast(errorMessage(e), 'error'); } };
+        if (fol) fol.onclick = async () => { try { await api().setBookingStatus(rowNumber, '', guard); showToast('Returned to follow-up.'); reopen('contact'); } catch (e) { showToast(errorMessage(e), 'error'); } };
         $('#deleteReferralBtn', root).onclick = async () => {
           if (!await UX.confirm({ title: `Delete ${r['Patient Name']}?`, message: 'This removes the referral from the Excel file. A backup is created first.', confirmLabel: 'Delete referral', danger: true })) return;
-          try { await api().deleteReferral(rowNumber); showToast('Referral deleted.'); closeDrawer(true); renderReferralHome(); } catch (e) { showToast(errorMessage(e), 'error'); }
+          try { await api().deleteReferral(rowNumber, guard); showToast('Referral deleted.'); closeDrawer(true); renderReferralHome(); } catch (e) { showToast(errorMessage(e), 'error'); }
         };
         $$('.referral-pdf-btn', root).forEach((b) => { b.onclick = () => api().openReferralPdf(rowNumber, Number(b.dataset.pdfIndex)).catch((e) => showToast(errorMessage(e), 'error')); });
         const attachBtn = $('#attachReferralPdfBtn', root);
@@ -328,7 +337,7 @@
             const picked = await api().chooseReferralPdfs();
             if (!picked?.length) return;
             if (existingPdfCount + picked.length > 3) { showToast(`This patient can have at most 3 referral PDFs. ${3 - existingPdfCount} slot(s) remain.`, 'error'); return; }
-            const res = await api().attachReferralPdfs(rowNumber, picked);
+            const res = await api().attachReferralPdfs(rowNumber, picked, guard);
             if (res?.moveWarnings?.length) showToast(`PDF attached, but ${res.moveWarnings.join(' ')}`, 'error');
             else showToast('Referral PDF saved to clinic data and original removed.');
             reopen('info');
@@ -342,13 +351,13 @@
           e.preventDefault();
           const payload = Object.fromEntries(new FormData(cf).entries());
           try { payload.contact_datetime = parseUsDateTime(payload.contact_datetime, 'Date/Time'); } catch (err) { showToast(errorMessage(err), 'error'); return; }
-          try { await api().addContact(rowNumber, payload); showToast('Contact saved.'); reopen('contact'); } catch (err) { showToast(errorMessage(err), 'error'); }
+          try { await api().addContact(rowNumber, payload, guard); showToast('Contact saved.'); reopen('contact'); } catch (err) { showToast(errorMessage(err), 'error'); }
         };
         $('#nextStepsForm', root).onsubmit = async (e) => {
           e.preventDefault();
           const payload = Object.fromEntries(new FormData(e.currentTarget).entries());
           try { normalizeDates(payload, [['Call Referring Dr.'], ['Letter to Patient'], ['Thank You Letter']]); } catch (err) { showToast(errorMessage(err), 'error'); return; }
-          try { await api().updateNextSteps(rowNumber, payload); showToast('Next steps saved.'); reopen('next'); } catch (err) { showToast(errorMessage(err), 'error'); }
+          try { await api().updateNextSteps(rowNumber, payload, guard); showToast('Next steps saved.'); reopen('next'); } catch (err) { showToast(errorMessage(err), 'error'); }
         };
       }
     });
@@ -426,21 +435,22 @@
       tabs, activeTab: tab || 'checklist',
       footer: '<button type="button" class="btn btn-danger" id="deleteSetupPatient">Delete patient</button><span class="spacer"></span><button type="button" class="btn btn-primary" id="saveSetupTasks">Save checklist</button>',
       onMount: (root) => {
+        const guard = UX.rowGuard(r);
         $$('[data-copy]', root).forEach((b) => { b.onclick = () => copyToClipboard(values[b.dataset.copy], b.getAttribute('aria-label').replace(/^Copy /, '')); });
-        $('#editInitialFromSetup', root).onclick = () => { closeDrawer(true); window.renderInitialForm(setupRecordToForm(r, extra || {}), { setupRow: rowNumber }); };
+        $('#editInitialFromSetup', root).onclick = () => { closeDrawer(true); window.renderInitialForm(setupRecordToForm(r, extra || {}), { setupRow: rowNumber, setupGuard: guard }); };
         $('#addSetupToPayment', root).onclick = () => openSetupPaymentDrawer(rowNumber, r);
         const ce = $('#copyExamPhrase', root); if (ce) ce.onclick = () => copyToClipboard(exam, 'Exam date');
         const cp = $('#copyParentPhrase', root); if (cp) cp.onclick = () => copyToClipboard(parent, 'Parent meeting date');
         const cb = $('#copyBothPhrases', root); if (cb) cb.onclick = () => copyToClipboard(`${exam}\n${parent}`, 'Both date phrases');
         $('#saveSetupTasks', root).onclick = async () => {
           try {
-            await api().updateSetup(rowNumber, { addPatientCrystal: $('#setupAddCrystal', root).checked ? 'YES' : '', schedulePatientCrystal: $('#setupScheduleCrystal', root).checked ? 'YES' : '', sendInitialEmail: $('#setupEmail', root).checked ? 'YES' : '', notes: $('#setupNotes', root).value });
+            await api().updateSetup(rowNumber, { addPatientCrystal: $('#setupAddCrystal', root).checked ? 'YES' : '', schedulePatientCrystal: $('#setupScheduleCrystal', root).checked ? 'YES' : '', sendInitialEmail: $('#setupEmail', root).checked ? 'YES' : '', notes: $('#setupNotes', root).value }, guard);
             showToast('Checklist saved.'); markClean(); await renderSetupLanding(); openSetupDrawer(rowNumber, 'checklist');
           } catch (e) { showToast(errorMessage(e), 'error'); }
         };
         $('#deleteSetupPatient', root).onclick = async () => {
           if (!await UX.confirm({ title: `Delete ${r.patientName}?`, message: 'This removes the patient from New Patient Setup. A backup is created first.', confirmLabel: 'Delete patient', danger: true })) return;
-          try { await api().deleteSetup(rowNumber); showToast('Patient deleted from New Patient Setup.'); closeDrawer(true); renderSetupLanding(); } catch (e) { showToast(errorMessage(e), 'error'); }
+          try { await api().deleteSetup(rowNumber, guard); showToast('Patient deleted from New Patient Setup.'); closeDrawer(true); renderSetupLanding(); } catch (e) { showToast(errorMessage(e), 'error'); }
         };
       }
     });
@@ -464,7 +474,7 @@
           try {
             normalizeDates(payload, [['initialContactDate', 'Initial Contact Date'], ['examScheduled', 'Exam Scheduled'], ['parentMeeting', 'Parent Meeting']]);
             const list = await api().listInitialTracking();
-            const existing = list.records.find((x) => normalizeHeaderUI(x.patientName) === normalizeHeaderUI(payload.patientName) && (!payload.initialContactDate || x.initialContactDate === payload.initialContactDate));
+            const existing = list.records.find((x) => UX.isSamePaymentRecord(x, payload));
             if (existing) { showToast('This patient is already in Payment Tracking.'); openSetupDrawer(rowNumber, 'checklist'); return; }
             await api().saveInitialTracking(payload);
             showToast('Patient added to Payment Tracking.'); markClean(); openSetupDrawer(rowNumber, 'checklist');
@@ -532,9 +542,10 @@
         <div class="form-row-end" style="margin-top:0"><button type="button" class="btn btn-primary" id="saveIncompleteNotes">Save notes</button></div>`,
       footer: '<button type="button" class="btn btn-danger" id="deleteIncomplete">Delete</button><span class="spacer"></span><button type="button" class="btn" data-close>Close</button>',
       onMount: (root) => {
+        const guard = UX.rowGuard(r);
         const comments = () => $('#incompleteComments', root).value;
         const follow = () => $('#incompleteFollow', root).value;
-        const done = async (patch, msg) => { try { await api().updateIncomplete(rowNumber, patch); showToast(msg); closeDrawer(true); renderScheduleIncompleteLanding(); } catch (e) { showToast(errorMessage(e), 'error'); } };
+        const done = async (patch, msg) => { try { await api().updateIncomplete(rowNumber, patch, guard); showToast(msg); closeDrawer(true); renderScheduleIncompleteLanding(); } catch (e) { showToast(errorMessage(e), 'error'); } };
         $('#editIncomplete', root).onclick = () => { closeDrawer(true); window.editIncompletePatient(rowNumber,r); };
         const moveBtn=$('#markIncompleteFollow',root);if(moveBtn)moveBtn.onclick=()=>done({status:isNoAnswer?'Follow-up':'No Answer',comments:comments(),...(r.followUpAvailable?{followUpNotes:follow()}:{})},isNoAnswer?'Returned to Follow-up.':'Moved to No Answer.');
         $('#continueIncomplete', root).onclick = () => {
@@ -547,7 +558,7 @@
             }
             fData.amblyopiaStrabismus = 'Yes';
           }
-          window.renderInitialForm(fData, { incompleteRow: rowNumber });
+          window.renderInitialForm(fData, { incompleteRow: rowNumber, incompleteGuard: guard });
         };
         $('#markIncompleteScheduled', root).onclick = () => done({ status: 'Scheduled', comments: comments(), ...(r.followUpAvailable?{followUpNotes:follow()}:{}) }, 'Marked as scheduled.');
         $('#markIncompleteNo', root).onclick = async () => {
@@ -558,11 +569,11 @@
         $('#saveIncompleteNotes', root).onclick = async () => {
           const patch = { comments: comments() };
           if (r.followUpAvailable) patch.followUpNotes = follow();
-          try { await api().updateIncomplete(rowNumber, patch); showToast('Notes saved.'); markClean(); renderScheduleIncompleteLanding(); openIncompleteDrawer(rowNumber); } catch (e) { showToast(errorMessage(e), 'error'); }
+          try { await api().updateIncomplete(rowNumber, patch, guard); showToast('Notes saved.'); markClean(); renderScheduleIncompleteLanding(); openIncompleteDrawer(rowNumber); } catch (e) { showToast(errorMessage(e), 'error'); }
         };
         $('#deleteIncomplete', root).onclick = async () => {
           if (!await UX.confirm({ title: `Delete ${r.patientName}?`, message: 'This removes the patient from Schedule Incomplete. A backup is created first.', confirmLabel: 'Delete', danger: true })) return;
-          try { await api().deleteIncomplete(rowNumber); showToast('Patient deleted.'); closeDrawer(true); renderScheduleIncompleteLanding(); } catch (e) { showToast(errorMessage(e), 'error'); }
+          try { await api().deleteIncomplete(rowNumber, guard); showToast('Patient deleted.'); closeDrawer(true); renderScheduleIncompleteLanding(); } catch (e) { showToast(errorMessage(e), 'error'); }
         };
       }
     });

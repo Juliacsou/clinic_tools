@@ -1,6 +1,6 @@
 'use strict';
 const fs=require('fs'),fsp=fs.promises,path=require('path'),crypto=require('crypto');
-const core=require('./monthly-core'),weekly=require('./weekly-core'),excel=require('./monthly-excel');
+const core=require('./monthly-core'),weekly=require('./weekly-core'),excel=require('./monthly-excel'),WorkbookIO=require('./workbook-io');
 const readJson=(file,fallback)=>{try{return JSON.parse(fs.readFileSync(file,'utf8'));}catch(e){if(e.code==='ENOENT')return fallback;throw e;}};
 async function writeJson(file,record){await fsp.mkdir(path.dirname(file),{recursive:true});const tmp=file+'.tmp-'+process.pid+'-'+Date.now();await fsp.writeFile(tmp,JSON.stringify(record,null,2),'utf8');await fsp.rename(tmp,file);}
 function combine(drafts={},months=[]){
@@ -105,31 +105,34 @@ module.exports=function registerMonthly({ipcMain,dialog,shell,mainWindow,dataDir
  });
  ipcMain.handle('monthly:write',(_,raw,hash)=>queueWrite(async()=>{
   const d=core.sanitize(raw),file=workbook();if(!file)throw new Error('Connect Weekly Reports Excel in Settings.');
-  excel.requireFile(file);if(!hash||hash!==weeklyExcelHash(file))throw new Error('Excel was modified since your preview. Review the changes again.');
-  const updates=core.updates(d);if(!Object.keys(updates).length)throw new Error('There are no Monthly values to write.');
-  const inspect=await excel.inspect(file,d.month);if(!inspect.exists&&inspect.latest&&d.month<inspect.latest)throw new Error('Cannot insert a historical month that is missing in Excel.');
-  const backups=path.join(folder(),'backups');await fsp.mkdir(backups,{recursive:true});
-  const extension=path.extname(file).toLowerCase();const stamp=new Date().toISOString().replace(/[-:TZ.]/g,'');
-  const backup=path.join(backups,`Monthly_before_${d.month}_${stamp}${extension}`);
-  await fsp.copyFile(file,backup);
-  try{
-   const result=await excel.write(file,d.month,updates);
-   // An Excel COM save can return without throwing even when a legacy workbook
-   // did not persist the requested cells. Re-read the physical workbook before
-   // marking a Monthly draft as exported; never assume a successful Save().
-   const verification=await excel.inspect(file,d.month);
-   if(!verification.exists||verification.row!==result.row){
-    throw new Error('Excel did not retain the expected Monthly report row. Review the backup before retrying.');
-   }
-   for(const [col,expected] of Object.entries(updates)){
-    const actual=verification.existing[col];
-    const same=col==='M'?String(actual??'')===expected:Number(actual)===expected;
-    if(!same)throw new Error('Excel verification failed for Monthly cell '+col+result.row+'. Review the backup before retrying.');
-   }
-   const db=readJson(draftPath(),{}),now=new Date().toISOString();
-   db[d.month]={...d,savedAt:now,exportedAt:now,excelRow:result.row};await writeJson(draftPath(),db);
-   return {backup,row:result.row,rowAction:result.rowAction,columns:Object.keys(updates)};
-  }catch(e){throw new Error('Monthly Excel update failed. Your original file was backed up. '+e.message);}
+  excel.requireFile(file);
+  return WorkbookIO.withFileLock(file,async()=>{
+   if(!hash||hash!==weeklyExcelHash(file))throw new Error('Excel was modified since your preview. Review the changes again.');
+   const updates=core.updates(d);if(!Object.keys(updates).length)throw new Error('There are no Monthly values to write.');
+   const inspect=await excel.inspect(file,d.month);if(!inspect.exists&&inspect.latest&&d.month<inspect.latest)throw new Error('Cannot insert a historical month that is missing in Excel.');
+   const backups=path.join(folder(),'backups');await fsp.mkdir(backups,{recursive:true});
+   const extension=path.extname(file).toLowerCase();const stamp=new Date().toISOString().replace(/[-:TZ.]/g,'');
+   const backup=path.join(backups,`Monthly_before_${d.month}_${stamp}${extension}`);
+   await fsp.copyFile(file,backup);
+   try{
+    const result=await excel.write(file,d.month,updates);
+    // An Excel COM save can return without throwing even when a legacy workbook
+    // did not persist the requested cells. Re-read the physical workbook before
+    // marking a Monthly draft as exported; never assume a successful Save().
+    const verification=await excel.inspect(file,d.month);
+    if(!verification.exists||verification.row!==result.row){
+     throw new Error('Excel did not retain the expected Monthly report row. Review the backup before retrying.');
+    }
+    for(const [col,expected] of Object.entries(updates)){
+     const actual=verification.existing[col];
+     const same=col==='M'?String(actual??'')===expected:Number(actual)===expected;
+     if(!same)throw new Error('Excel verification failed for Monthly cell '+col+result.row+'. Review the backup before retrying.');
+    }
+    const db=readJson(draftPath(),{}),now=new Date().toISOString();
+    db[d.month]={...d,savedAt:now,exportedAt:now,excelRow:result.row};await writeJson(draftPath(),db);
+    return {backup,row:result.row,rowAction:result.rowAction,columns:Object.keys(updates)};
+   }catch(e){throw new Error('Monthly Excel update failed. Your original file was backed up. '+e.message);}
+  });
  }));
 };
 function weeklyExcelHash(file){return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');}

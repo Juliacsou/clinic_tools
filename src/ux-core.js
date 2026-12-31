@@ -415,14 +415,42 @@
       .observe(appEl, { childList: true, subtree: true });
   }
 
+  function rowGuard(r) {
+    if (!r || typeof r !== 'object') return null;
+    if (!r._fileHash && !r._recordHash && !r._identity) return null;
+    return {
+      expectedFileHash: r._fileHash || '',
+      expectedRecordHash: r._recordHash || '',
+      expectedIdentity: r._identity || null
+    };
+  }
+
+  function isSamePaymentRecord(existing, incoming) {
+    const norm = (v) => String(v ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
+    const normDate = (v) => {
+      if (!v) return '';
+      return (window.ClinicDates && window.ClinicDates.toISODate(v)) || String(v).trim().slice(0, 10);
+    };
+    const nameA = norm(existing?.patientName), nameB = norm(incoming?.patientName);
+    if (!nameA || !nameB || nameA !== nameB) return false;
+    const dateA = normDate(existing?.initialContactDate), dateB = normDate(incoming?.initialContactDate);
+    if (dateA || dateB) return !!dateA && !!dateB && dateA === dateB;
+    const examA = normDate(existing?.examScheduled), examB = normDate(incoming?.examScheduled);
+    const typeA = norm(existing?.examType), typeB = norm(incoming?.examType);
+    const ageA = norm(existing?.age), ageB = norm(incoming?.age);
+    return !!(examA && examB && examA === examB && typeA && typeB && typeA === typeB && ageA && ageB && ageA === ageB);
+  }
+
   const UX = window.UX = {
     $, $$, ICON, ico, chip, baseName, setCollapsed, initShell, setHeader, setActiveNav,
     confirm: confirmDialog, askReason, openDrawer, closeDrawer, switchTab, markClean, renderList, loading, fatal,
-    showToast, copyToClipboard, enhanceLegacyButtons, activeList: null
+    showToast, copyToClipboard, enhanceLegacyButtons, rowGuard, isSamePaymentRecord, activeList: null
   };
 
   /* Replace the legacy presentation helpers that renderer.js still calls. */
   window.setHeader = setHeader;
   window.showToast = showToast;
   window.fatal = fatal;
+  window.rowGuard = rowGuard;
+  window.isSamePaymentRecord = isSamePaymentRecord;
 })();

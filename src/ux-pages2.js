@@ -73,6 +73,7 @@
       </form>`,
       footer: `${isEdit ? '<button type="button" class="btn btn-danger" id="deletePayment">Delete patient</button>' : '<button type="button" class="btn" data-close>Cancel</button>'}<span class="spacer"></span><button type="button" class="btn btn-primary" id="savePayment">${isEdit ? 'Save changes' : 'Add to Payment Tracking'}</button>`,
       onMount: (root) => {
+        const guard = isEdit ? UX.rowGuard(r) : null;
         const form = $('#paymentForm', root);
         $$('[data-quick]', root).forEach((b) => { b.onclick = () => { form.elements.namedItem('depositTaken').value = b.dataset.quick; UX.markClean(); }; });
         const save = async () => {
@@ -80,9 +81,9 @@
           const payload = Object.fromEntries(new FormData(form).entries());
           try { normalizeDates(payload, [['initialContactDate', 'Date of Initial Contact'], ['examScheduled', 'Exam Scheduled'], ['parentMeeting', 'Parent Meeting']]); } catch (err) { showToast(errorMessage(err), 'error'); return; }
           try {
-            if (isEdit) { await api().updateInitialTracking(rowNumber, payload); showToast('Payment Tracking updated.'); }
+            if (isEdit) { await api().updateInitialTracking(rowNumber, payload, guard); showToast('Payment Tracking updated.'); }
             else {
-              const existing = (await api().listInitialTracking()).records.find((x) => normalizeHeaderUI(x.patientName) === normalizeHeaderUI(payload.patientName) && (!payload.initialContactDate || x.initialContactDate === payload.initialContactDate));
+              const existing = (await api().listInitialTracking()).records.find((x) => UX.isSamePaymentRecord(x, payload));
               if (existing) { showToast('This patient already appears in Payment Tracking.', 'error'); return; }
               const res = await api().saveInitialTracking(payload); showToast(`Patient added to Payment Tracking (row ${res.rowNumber}).`);
             }
@@ -94,7 +95,7 @@
         const del = $('#deletePayment', root);
         if (del) del.onclick = async () => {
           if (!await UX.confirm({ title: `Delete ${r.patientName}?`, message: 'This removes the row from the connected Payment Tracking Excel. A backup is created first.', confirmLabel: 'Delete patient', danger: true })) return;
-          try { await api().deleteInitialTracking(rowNumber); showToast('Patient deleted from Payment Tracking.'); closeDrawer(true); renderInitialLanding(); } catch (err) { showToast(errorMessage(err), 'error'); }
+          try { await api().deleteInitialTracking(rowNumber, guard); showToast('Patient deleted from Payment Tracking.'); closeDrawer(true); renderInitialLanding(); } catch (err) { showToast(errorMessage(err), 'error'); }
         };
       }
     });
@@ -347,10 +348,11 @@
       tabs, activeTab: tab === 'result' || tab === 'script' ? 'contact' : (tab || (needsFollow ? 'contact' : 'close')),
       footer: '<button type="button" class="btn btn-danger" id="deleteCancel">Delete patient</button><span class="spacer"></span><button type="button" class="btn" data-close>Close</button>',
       onMount: (root) => {
+        const guard = UX.rowGuard(r);
         const strip = (o) => { const m = { ...r, ...o }; delete m._row; delete m._state; return m; };
         const reopen = async (t) => { markClean(); await renderCancellationLanding(); openCancellationDrawer(rowNumber, t); };
         const contactForm=$('#cancelContactForm',root);
-        if(contactForm)contactForm.onsubmit=async e=>{e.preventDefault();const payload=Object.fromEntries(new FormData(contactForm).entries());try{payload.contact_datetime=parseUsDateTime(payload.contact_datetime,'Date/Time');await api().addCancellationContact(rowNumber,payload);showToast(attempt===3?'Third attempt saved. Case closed.':'Contact saved.');reopen(attempt===3?'close':'contact')}catch(err){showToast(errorMessage(err),'error')}};
+        if(contactForm)contactForm.onsubmit=async e=>{e.preventDefault();const payload=Object.fromEntries(new FormData(contactForm).entries());payload._guard=guard;try{payload.contact_datetime=parseUsDateTime(payload.contact_datetime,'Date/Time');await api().addCancellationContact(rowNumber,payload);showToast(attempt===3?'Third attempt saved. Case closed.':'Contact saved.');reopen(attempt===3?'close':'contact')}catch(err){showToast(errorMessage(err),'error')}};
         const nowBtn=$('#useNowCancelContact',root);if(nowBtn)nowBtn.onclick=()=>$('#cancelContactDateTime',root).value=nowUsDateTime();
         wireScriptCopyButtons();
 
@@ -367,7 +369,7 @@
         if (qwBtn) qwBtn.onclick = async () => {
           if (!await UX.confirm({ title: 'Mark as Will Not Reschedule?', message: `${r.patientName} will be closed as “Will Not Reschedule”.`, confirmLabel: 'Will Not Reschedule' })) return;
           try {
-            await api().updateCancellation(rowNumber, { followUpStatus: 'Will Not Reschedule' });
+            await api().updateCancellation(rowNumber, { followUpStatus: 'Will Not Reschedule' }, guard);
             showToast('Marked as Will Not Reschedule.');
             reopen('close');
           } catch (err) { showToast(errorMessage(err), 'error'); }
@@ -376,7 +378,7 @@
         const qfBtn = $('#quickReturnFollowBtn', root);
         if (qfBtn) qfBtn.onclick = async () => {
           try {
-            await api().updateCancellation(rowNumber, { followUpStatus: 'Follow-up' });
+            await api().updateCancellation(rowNumber, { followUpStatus: 'Follow-up' }, guard);
             showToast('Returned to follow-up.');
             reopen('contact');
           } catch (err) { showToast(errorMessage(err), 'error'); }
@@ -430,7 +432,7 @@
                 }
                 payload[`attempt${i}Comment`] = rawComment;
               }
-              await api().updateCancellation(rowNumber, payload);
+              await api().updateCancellation(rowNumber, payload, guard);
               showToast('Contact history updated.');
               reopen('contact');
             } catch (err) {
@@ -441,7 +443,7 @@
 
         $('#cancelForm', root).onsubmit = async (e) => {
           e.preventDefault();const data=Object.fromEntries(new FormData(e.currentTarget).entries());data.secondOccurrence=data.secondOccurrence||'NO';
-          try{normalizeDates(data,[['originalAppointmentDate','Original Appointment Date'],['cancellationDate','Cancellation / No-Show Date']]);await api().updateCancellation(rowNumber,data);showToast('Cancelation updated in Excel.');reopen('details')}catch(err){showToast(errorMessage(err),'error')}
+          try{normalizeDates(data,[['originalAppointmentDate','Original Appointment Date'],['cancellationDate','Cancellation / No-Show Date']]);await api().updateCancellation(rowNumber,data,guard);showToast('Cancelation updated in Excel.');reopen('details')}catch(err){showToast(errorMessage(err),'error')}
         };
 
         const closeForm=$('#cancelCloseForm',root);
@@ -460,7 +462,7 @@
             if(data.followUpStatus==='Rescheduled'){
               normalizeDates(data,[['newAppointmentDate','New Appointment Date']]);
             }
-            await api().updateCancellation(rowNumber,data);
+            await api().updateCancellation(rowNumber,data,guard);
             showToast('Status and outcome updated.');
             closeDrawer(true);
             renderCancellationLanding();
@@ -469,7 +471,7 @@
 
         $('#deleteCancel', root).onclick = async () => {
           if (!await UX.confirm({ title: `Delete ${r.patientName}?`, message: 'This removes the row from the connected cancelations Excel. A backup is created first.', confirmLabel: 'Delete patient', danger: true })) return;
-          try { await api().deleteCancellation(rowNumber); showToast('Patient deleted from the cancelations spreadsheet.'); closeDrawer(true); renderCancellationLanding(); } catch (err) { showToast(errorMessage(err), 'error'); }
+          try { await api().deleteCancellation(rowNumber, guard); showToast('Patient deleted from the cancelations spreadsheet.'); closeDrawer(true); renderCancellationLanding(); } catch (err) { showToast(errorMessage(err), 'error'); }
         };
       }
     });
@@ -581,6 +583,7 @@
     const editor = $('#openingEditor'); if (!editor) return;
     const refresh = () => renderWaitlistLanding(section);
     const showEditor = (o = {}) => {
+      const openingGuard = o._row ? UX.rowGuard(o) : null;
       editor.innerHTML = openingEditorHtml(o);
       $('#cancelOpeningEdit').onclick = () => { editor.innerHTML = ''; };
       $('#openingForm').onsubmit = async (e) => {
@@ -588,7 +591,7 @@
         const data = Object.fromEntries(new FormData(e.currentTarget).entries());
         try {
           data.date = parseUsDate(data.date, 'Date'); data.time = parseTime12(data.time, 'Time');
-          if (o._row) await api().updateOpening(o._row, data); else await api().addOpening(data);
+          if (o._row) await api().updateOpening(o._row, data, openingGuard); else await api().addOpening(data);
           showToast(o._row ? 'Opening updated.' : 'Opening added.'); refresh();
         } catch (err) { showToast(errorMessage(err), 'error'); }
       };
@@ -600,7 +603,7 @@
       b.onclick = async () => {
         const o = openings.find((x) => x._row === Number(b.dataset.openingDelete));
         if (!await UX.confirm({ title: 'Delete this opening?', message: `${o ? `${o.appointmentType || 'Appointment'} with ${o.doctor || 'the doctor'} on ${String(fmtDate(o.date))}` : 'This opening'} will be removed from the openings list.`, confirmLabel: 'Delete opening', danger: true })) return;
-        try { await api().deleteOpening(Number(b.dataset.openingDelete)); showToast('Opening deleted.'); refresh(); } catch (e) { showToast(errorMessage(e), 'error'); }
+        try { await api().deleteOpening(Number(b.dataset.openingDelete), UX.rowGuard(o)); showToast('Opening deleted.'); refresh(); } catch (e) { showToast(errorMessage(e), 'error'); }
       };
     });
     $('#openOpeningsExcel').onclick = () => api().openOpeningsWorkbook().catch((e) => showToast(errorMessage(e), 'error'));
@@ -618,6 +621,7 @@
       html: `<form id="wlForm"><div class="dgrid">${cfg.fields.map(([k, l, t]) => waitlistFieldInput(k, l, t, r)).join('')}</div></form>`,
       footer: `${isEdit ? '<button type="button" class="btn btn-danger" id="deleteWl">Delete patient</button>' : '<button type="button" class="btn" data-close>Cancel</button>'}<span class="spacer"></span><button type="button" class="btn btn-primary" id="saveWl">${isEdit ? 'Save changes' : 'Add patient'}</button>`,
       onMount: (root) => {
+        const guard = isEdit ? UX.rowGuard(r) : null;
         const form = $('#wlForm', root);
         const doctorInput = form.querySelector('[data-wl-doctor]');
         if (doctorInput) doctorInput.addEventListener('change', () => { doctorInput.dataset.changed = 'yes'; });
@@ -633,7 +637,7 @@
             /* A typed MM/DD/YYYY becomes a real Excel date; free text such as "NONE" or "09/08 & 09/10" stays exactly as typed. */
             for (const [k, , t] of cfg.fields) if (t === 'dateText' && /^\d{1,2}\/\d{1,2}\/\d{4}$/.test(String(data[k] || '').trim())) data[k] = parseUsDate(String(data[k]).trim(), k);
             if (data.type) data.type = normalizeExamType(data.type);
-            if (isEdit) await api().updateWaitlist(row, data, section); else await api().addWaitlist(data, section);
+            if (isEdit) await api().updateWaitlist(row, data, section, guard); else await api().addWaitlist(data, section);
             showToast(isEdit ? 'Waitlist updated.' : 'Patient added to the waitlist.'); closeDrawer(true); renderWaitlistLanding(section);
           } catch (err) { showToast(errorMessage(err), 'error'); }
         };
@@ -642,7 +646,7 @@
         const del = $('#deleteWl', root);
         if (del) del.onclick = async () => {
           if (!await UX.confirm({ title: `Delete ${r.patientName || 'this patient'}?`, message: `This removes the row from ${cfg.title} in the shared waitlist workbook. A backup is created first.`, confirmLabel: 'Delete patient', danger: true })) return;
-          try { await api().deleteWaitlist(row, section); showToast('Patient deleted.'); closeDrawer(true); renderWaitlistLanding(section); } catch (err) { showToast(errorMessage(err), 'error'); }
+          try { await api().deleteWaitlist(row, section, guard); showToast('Patient deleted.'); closeDrawer(true); renderWaitlistLanding(section); } catch (err) { showToast(errorMessage(err), 'error'); }
         };
       }
     });
