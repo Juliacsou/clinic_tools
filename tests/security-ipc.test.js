@@ -343,7 +343,165 @@ assert.ok(fastUpdateBat.includes('test:all'), 'ATUALIZAR_RAPIDO.bat must run tes
       assert.ok(initialContactSrc.includes(depositChip), `Weave/Payment deposit option missing: ${depositChip}`);
     }
 
-    console.log('Electron security, CSP, global hygiene, IPC parity, template hygiene, payment redaction, and path validation: PASS');
+    // 9e. Initial Contact UI must NOT render the 6 credit card fields, while preserving the official script verbatim
+    const crypto = require('node:crypto');
+    const vm = require('node:vm');
+    for (const forbiddenUiToken of [
+      'name="cardType"', 'name="cardNumber"', 'name="cardExpiration"',
+      'name="cardholderName"', 'name="cardZip"', 'name="cardCode"',
+      'credit-card-grid', 'Credit Card Type', 'Credit Card Number',
+      'Expiration Date', "Cardholder's Name", "Cardholder's Zip Code", 'Code on back of card'
+    ]) {
+      assert.equal(
+        initialContactSrc.includes(forbiddenUiToken),
+        false,
+        `Initial Contact UI must not contain credit card field markup: ${forbiddenUiToken}`
+      );
+    }
+
+    const renderedSlots = {};
+    const appElStub = { innerHTML: '' };
+    const noopEl = () => ({
+      value: '', checked: false, hidden: false, textContent: '', innerHTML: '',
+      dataset: {}, classList: { toggle() {} },
+      addEventListener() {}, querySelector() { return noopEl(); }
+    });
+    const uiSandbox = {
+      window: { clinicAPI: {}, UX: {} },
+      appEl: appElStub,
+      InitialFamily: require('../src/initial-family'),
+      setHeader() {},
+      usDateValue: (v) => String(v || ''),
+      todayIso: () => '2026-04-05',
+      boolAttr: (b) => (b ? ' checked' : ''),
+      selectedAttr: (a, b) => (String(a || '') === String(b || '') ? ' selected' : ''),
+      esc: (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+      dateTextInput: (name, val) => `<input type="text" name="${name}" value="${val || ''}">`,
+      timeTextInput: (name, val) => `<input type="text" name="${name}" value="${val || ''}">`,
+      document: {
+        getElementById() { return noopEl(); },
+        querySelector(sel) {
+          const m = /^\[data-script-slot="([^"]+)"\]$/.exec(sel);
+          if (m) {
+            return { set innerHTML(v) { renderedSlots[m[1]] = v; }, get innerHTML() { return renderedSlots[m[1]] || ''; } };
+          }
+          return noopEl();
+        },
+        querySelectorAll() { return []; }
+      }
+    };
+    vm.runInNewContext(initialContactSrc, uiSandbox);
+    uiSandbox.renderInitialForm(intakeWithDummyCard, {});
+    const formHtml = appElStub.innerHTML;
+    for (const cardName of ['cardType', 'cardNumber', 'cardExpiration', 'cardholderName', 'cardZip', 'cardCode']) {
+      assert.equal(formHtml.includes(`name="${cardName}"`), false, `Rendered Initial Contact form must omit input ${cardName}`);
+    }
+    for (const secretVal of [dummyCardNumber, dummyCardCode, dummyCardExp, dummyCardHolder, dummyCardZip]) {
+      assert.equal(formHtml.includes(secretVal), false, `Rendered Initial Contact form must not echo ${secretVal}`);
+    }
+    for (const requiredField of ['name="date"', 'name="patientName"', 'name="dob"', 'name="email"', 'name="youngExamType"', 'name="devExamType"', 'name="vtCostPerSession"']) {
+      assert.ok(formHtml.includes(requiredField), `Rendered Initial Contact form missing required field ${requiredField}`);
+    }
+
+    // Verify all 10 official script slots exist in exact order in rendered HTML
+    const expectedSlotOrder = [
+      'insurance', 'doctor', 'nonDoctor', 'nonDoctorAfter', 'office',
+      'youngScheduling', 'devScheduling', 'closingBeforeCard', 'closingAfterCard', 'caller'
+    ];
+    let prevPos = -1;
+    for (const slot of expectedSlotOrder) {
+      const idx = formHtml.indexOf(`data-script-slot="${slot}"`);
+      assert.ok(idx > prevPos, `Script slot "${slot}" missing or out of official order`);
+      prevPos = idx;
+      assert.ok(renderedSlots[slot] && renderedSlots[slot].length > 0, `Standard script slot "${slot}" must be populated`);
+    }
+
+    // Verify exact official script content (all 3 variants: words, order, titles, payment guidance)
+    const officialScripts = {
+      standard: uiSandbox.initialScriptSections('standard'),
+      concussion: uiSandbox.initialScriptSections('concussion'),
+      amblyopia: uiSandbox.initialScriptSections('amblyopia')
+    };
+    const scriptFingerprint = crypto.createHash('sha256').update(JSON.stringify(officialScripts)).digest('hex');
+    assert.equal(
+      scriptFingerprint,
+      'fceebed841c92e1aa8b72e7bb32293b084a4e97bf8932c40d7cb36d2999c3378',
+      'Official Initial Contact script (standard/concussion/amblyopia) must remain verbatim and unchanged'
+    );
+    assert.ok(officialScripts.standard.closingBeforeCard.includes('non-refundable deposit of $50'));
+    assert.ok(officialScripts.standard.closingBeforeCard.includes('clickable invoice'));
+    assert.ok(officialScripts.standard.caller.includes('Refuses to give cc over the phone:'));
+    assert.ok(officialScripts.standard.caller.includes('Doesn’t want to pay by cc:'));
+    assert.ok(officialScripts.concussion.closingBeforeCard.includes('Review the $50 deposit script with patient.'));
+
+    // 9f. Official PDF template and all non-card page 1-3 mappings must remain intact
+    const { PDFDocument } = require('pdf-lib');
+    const officialPdfBytes = fs.readFileSync(path.join(ROOT, 'assets', 'Initial_Contact_Form_2026.pdf'));
+    const officialPdfHash = crypto.createHash('sha256').update(officialPdfBytes).digest('hex');
+    assert.equal(
+      officialPdfHash,
+      'df7d1e0805eb1c37b9ccc636a5b7fc955b8ffcd61c3d1835a1f631212c08864e',
+      'Official PDF template assets/Initial_Contact_Form_2026.pdf must remain bit-for-bit unchanged'
+    );
+    const officialPdfDoc = await PDFDocument.load(officialPdfBytes);
+    assert.equal(officialPdfDoc.getPageCount(), 3, 'Official PDF template must have 3 pages');
+
+    const fullFictionalIntake = {
+      ...intakeWithDummyCard,
+      patientName: 'Fictional Full Mapping Kid',
+      grade: '3rd',
+      referralSource: 'Dr. Fictional Referrer',
+      nonDoctorNotes: 'Preserved non-doctor symptom note',
+      devExamType: 'VDE',
+      devExamDate: '2026-05-12',
+      devExamTime: '09:30',
+      parentMeetingDate: '2026-05-19',
+      parentMeetingTime: '14:00',
+      vtCostPerSession: '185'
+    };
+    const fullExportPdfPath = path.join(tmp, 'exported-full-mapping-initial.pdf');
+    const fullPdfMock = createMockIpc();
+    registerInitialBackend({
+      ...ctx,
+      ipcMain: fullPdfMock.ipcMain,
+      dialog: {
+        showOpenDialog: async () => ({ canceled: true }),
+        showSaveDialog: async () => ({ canceled: false, filePath: fullExportPdfPath })
+      }
+    });
+    const fullGenRes = await fullPdfMock.invoke('initial:generate-pdf', fullFictionalIntake);
+    const outPdfBytes = fs.readFileSync(fullExportPdfPath);
+    const outPdfDoc = await PDFDocument.load(outPdfBytes);
+    assert.equal(outPdfDoc.getPageCount(), 3, 'Generated PDF must preserve all 3 official pages');
+    assert.deepEqual(
+      outPdfDoc.getPages().map((p) => p.getSize()),
+      officialPdfDoc.getPages().map((p) => p.getSize()),
+      'Generated PDF must preserve official page dimensions'
+    );
+    const fullLatin = outPdfBytes.toString('latin1');
+    let fullDecoded = fullLatin;
+    for (const m of fullLatin.matchAll(/stream\r?\n([\s\S]*?)\r?\nendstream/g)) {
+      try {
+        const inflated = zlib.inflateSync(Buffer.from(m[1], 'latin1')).toString('latin1');
+        fullDecoded += '\n' + inflated;
+        for (const hm of inflated.matchAll(/<([0-9A-Fa-f]{4,})>/g)) {
+          fullDecoded += '\n' + Buffer.from(hm[1], 'hex').toString('latin1');
+        }
+      } catch {}
+    }
+    for (const expectedText of [
+      'Fictional Full Mapping Kid', 'Fictional Parent', '555-0199', 'fictional@example.invalid',
+      '3rd', 'Dr. Fictional Referrer', 'Preserved clinical note', 'Preserved non-doctor symptom note',
+      'VDE', '185'
+    ]) {
+      assert.ok(fullDecoded.includes(expectedText), `Generated PDF missing expected non-card mapped field: ${expectedText}`);
+    }
+    for (const secretVal of [dummyCardNumber, dummyCardCode, dummyCardHolder]) {
+      assert.equal(fullDecoded.includes(secretVal), false, `Generated PDF must keep card fields blank (found ${secretVal})`);
+    }
+    assert.ok(fullGenRes && fs.existsSync(fullGenRes.localPath));
+
+    console.log('Electron security, CSP, global hygiene, IPC parity, template hygiene, payment redaction, UI card removal, script/PDF preservation, and path validation: PASS');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
