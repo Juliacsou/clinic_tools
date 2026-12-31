@@ -5,12 +5,18 @@ const ExcelJS = require('exceljs');
 const ClinicDates = require('../us-dates');
 const WorkbookSettings = require('../workbook-settings');
 const WorkbookIO = require('../workbook-io');
+const { resolveAuditActor, ensureColumnsOnRow } = require('./audit-user');
 const {
   hasValue,
   serializeDate,
   toExcelDate,
   createWorkbookBackup
 } = require('./excel-helpers');
+
+const WAITLIST_AUDIT_COLUMNS = [
+  { key: 'addedBy', label: 'Added By', aliases: ['added by'], width: 16 },
+  { key: 'addedAt', label: 'Added At', aliases: ['added at'], width: 20 }
+];
 
 const WAITLIST_SHEETS = {
   testings: {
@@ -114,16 +120,25 @@ function resolveWaitlistLayout(ws, cfg) {
       if (waitlistHeaderMatches(ws.getCell(r, c).value, patientField.aliases)) { headerRow = r; break outer; }
     }
   }
+  const maxScan = Math.max(ws.columnCount || 0, 40);
   const fields = cfg.fields.map(f => {
     let col = null;
-    for (let c = 1; c <= Math.min(Math.max(ws.columnCount, 8), 40); c++) {
+    for (let c = 1; c <= maxScan; c++) {
       if (waitlistHeaderMatches(ws.getCell(headerRow, c).value, f.aliases)) { col = c; break; }
     }
     if (!col) col = f.fallbackCol;
     return { ...f, col };
   });
+  const auditCols = {};
+  for (const af of WAITLIST_AUDIT_COLUMNS) {
+    let col = null;
+    for (let c = 1; c <= maxScan; c++) {
+      if (waitlistHeaderMatches(ws.getCell(headerRow, c).value, af.aliases)) { col = c; break; }
+    }
+    auditCols[af.key] = col;
+  }
   const patientCol = (fields.find(f => f.key === 'patientName') || {}).col || 2;
-  return { ...cfg, headerRow, patientCol, fields };
+  return { ...cfg, headerRow, patientCol, fields, auditCols };
 }
 
 function waitlistRecord(ws, r, cfg, section = '', fileHash = '') {
@@ -132,6 +147,10 @@ function waitlistRecord(ws, r, cfg, section = '', fileHash = '') {
     const raw = ws.getCell(r, f.col).value;
     out[f.key] = waitlistPlain(raw, f.type === 'date' || f.type === 'dateOrText');
     if (f.key === 'type') out[f.key] = normalizeWaitlistType(out[f.key]);
+  }
+  for (const af of WAITLIST_AUDIT_COLUMNS) {
+    const col = cfg.auditCols && cfg.auditCols[af.key];
+    out[af.key] = col ? waitlistPlain(ws.getCell(r, col).value).trim() : '';
   }
   out._fileHash = fileHash;
   out._recordHash = WorkbookIO.computeRecordHash(out);
@@ -192,7 +211,7 @@ function writeWaitlistRow(ws, r, data, cfg) {
   }
 }
 
-function registerWaitlistBackend({ ipcMain, dialog, shell, getMainWindow, paths, queueWrite }) {
+function registerWaitlistBackend({ ipcMain, dialog, shell, getMainWindow, paths, queueWrite, userSession }) {
   function readWaitlistSettings() { return WorkbookSettings.readWorkbookSetting(paths.waitlistSettingsPath()); }
   async function writeWaitlistSettings(settings) { await WorkbookSettings.writeWorkbookSetting(paths.waitlistSettingsPath(), settings); }
 
@@ -274,14 +293,33 @@ function registerWaitlistBackend({ ipcMain, dialog, shell, getMainWindow, paths,
     const st = readWaitlistSettings();
     if (!st?.workbookPath) throw new Error('Connect the existing Current Waitlist Excel workbook before adding a patient.');
     return WorkbookIO.withFileLock(st.workbookPath, async () => {
+      const actor = resolveAuditActor(userSession);
+      const name = String(data.patientName || '').trim();
+      if (!name) throw new Error('Patient Name is required.');
       const beforeHash = WorkbookIO.fileSha256(st.workbookPath);
       const wb = await analyzeWaitlistWorkbook(st.workbookPath);
       const ws = getWaitlistSheet(wb, baseCfg);
       const cfg = resolveWaitlistLayout(ws, baseCfg);
-      const name = String(data.patientName || '').trim();
-      if (!name) throw new Error('Patient Name is required.');
+      const minLastCol = Math.max(...cfg.fields.map((f) => f.col), 0);
+      const mig = ensureColumnsOnRow(ws, cfg.headerRow, {}, WAITLIST_AUDIT_COLUMNS, {
+        minLastCol,
+        styleCol: cfg.patientCol
+      });
       const row = waitlistLastDataRow(ws, cfg) + 1;
       writeWaitlistRow(ws, row, data, cfg);
+      if (actor.user) {
+        const sampleCell = ws.getCell(row, cfg.patientCol);
+        for (const [label, val] of [['Added By', actor.user], ['Added At', actor.at]]) {
+          const col = mig.headerMap[label];
+          if (!col) continue;
+          const cell = ws.getCell(row, col);
+          if (sampleCell && sampleCell.style) {
+            cell.style = JSON.parse(JSON.stringify(sampleCell.style));
+            cell.numFmt = 'General';
+          }
+          cell.value = val;
+        }
+      }
       await saveWaitlistWorkbook(wb, st.workbookPath, { beforeHash });
       return { rowNumber: row, workbookPath: st.workbookPath };
     });
