@@ -378,7 +378,7 @@
     renderList({
       pageKey: 'setup', state: SS, rows: recs, rowId: (r) => r._row, rowLabel: (r) => r.patientName, noun: 'patients',
       searchPlaceholder: 'Search patient, parent, phone or exam…',
-      searchText: (r) => [r.patientName, r.parentName, r.phone, r.email, r.examType, r.referralSource].join(' '),
+      searchText: (r) => [r.patientName, r.firstName, r.lastName, r.parentName, r.phone, r.email, r.examType, r.examDoctor, r.visionTherapist, r.pcTypeRequest, r.schedulingNotes, r.referralSource].join(' '),
       tabs: [
         { key: 'pending', label: 'Needs setup', test: (r) => r._state !== 'Completed', empty: 'Every scheduled patient is set up', emptyHint: 'Patients appear here after their Initial Contact is saved.' },
         { key: 'done', label: 'Completed', test: (r) => r._state === 'Completed', empty: 'No completed setups yet' }
@@ -410,18 +410,64 @@
     let r, extra = null;
     try { [r, extra] = await Promise.all([api().getSetup(rowNumber), api().getSetupFormData(rowNumber)]); } catch (e) { showToast(errorMessage(e), 'error'); return; }
     if (!r) { showToast('Patient not found.', 'error'); return; }
-    const values = { scheduledOn: fmtDate(r.scheduledOn), amblyopiaStrabismus: r.amblyopiaStrabismus || 'No', initialContactDate: fmtDate(r.initialContactDate), patientName: r.patientName, dob: fmtDate(r.dob), age: r.age, parentName: r.parentName, phone: r.phone, email: r.email, grade: r.grade, referralSource: r.referralSource, examType: r.examType, examDate: fmtDate(r.examDate), examTime: time12Value(r.examTime), parentMeetingDate: fmtDate(r.parentMeetingDate), parentMeetingTime: time12Value(r.parentMeetingTime) };
-    const labels = [['scheduledOn', 'Scheduled On'], ['amblyopiaStrabismus', 'Amblyopia / Strabismus'], ['initialContactDate', 'Called'], ['patientName', 'Patient name'], ['dob', 'Date of birth'], ['age', 'Age'], ['parentName', 'Parent name'], ['phone', 'Phone'], ['email', 'Email'], ['grade', 'Grade'], ['referralSource', 'Referral source'], ['examType', 'Exam type'], ['examDate', 'Exam date'], ['examTime', 'Exam time'], ['parentMeetingDate', 'Parent meeting date'], ['parentMeetingTime', 'Parent meeting time']];
-    const copyRows = labels.map(([k, l]) => { const v = values[k] === '—' ? '' : values[k]; return `<div class="copy-row"><span class="k">${esc(l)}</span><span class="v ${v ? '' : 'is-empty'}">${v ? esc(v) : '—'}</span>${v ? `<button type="button" class="btn btn-sm" data-copy="${k}" aria-label="Copy ${esc(l)}">${ico('copy', 'sm')}Copy</button>` : '<span></span>'}</div>`; }).join('');
+    const adminVal = (k) => (r[k] !== undefined && String(r[k]).trim() !== '') ? String(r[k]).trim() : String(extra?.[k] || '').trim();
+    const firstName = adminVal('firstName');
+    const lastName = adminVal('lastName');
+    const birthSex = adminVal('birthSex');
+    const examDoctor = adminVal('examDoctor') || String(extra?.doctor || '').trim();
+    const visionTherapist = adminVal('visionTherapist');
+    const pcTypeRequest = adminVal('pcTypeRequest');
+    const schedulingNotes = adminVal('schedulingNotes');
+    const pcTypeDisplay = pcTypeRequest === 'Virtual Requested' ? 'Virtual Requested (pending approval)' : pcTypeRequest;
+    const values = {
+      firstName, lastName, patientName: r.patientName, dob: fmtDate(r.dob), birthSex, age: r.age,
+      parentName: r.parentName, phone: r.phone, email: r.email, grade: r.grade, referralSource: r.referralSource,
+      amblyopiaStrabismus: r.amblyopiaStrabismus || 'No',
+      examType: r.examType, examDoctor, visionTherapist,
+      examDate: fmtDate(r.examDate), examTime: time12Value(r.examTime),
+      parentMeetingDate: fmtDate(r.parentMeetingDate), parentMeetingTime: time12Value(r.parentMeetingTime),
+      pcTypeRequest, scheduledOn: fmtDate(r.scheduledOn), initialContactDate: fmtDate(r.initialContactDate),
+      schedulingNotes
+    };
+    const displayValues = { ...values, pcTypeRequest: pcTypeDisplay };
+    const labels = [
+      ['firstName', 'First Name'], ['lastName', 'Last Name'], ['patientName', 'Patient name'],
+      ['dob', 'Date of birth'], ['birthSex', 'Birth Sex'], ['age', 'Age'],
+      ['parentName', 'Parent name'], ['phone', 'Phone'], ['email', 'Email'],
+      ['grade', 'Grade'], ['referralSource', 'Referral source'], ['amblyopiaStrabismus', 'Amblyopia / Strabismus'],
+      ['examType', 'Exam type'], ['examDoctor', 'Exam Doctor'], ['visionTherapist', 'Vision Therapist'],
+      ['examDate', 'Exam date'], ['examTime', 'Exam time'],
+      ['parentMeetingDate', 'Parent meeting date'], ['parentMeetingTime', 'Parent meeting time'],
+      ['pcTypeRequest', 'PC Type / Request'], ['scheduledOn', 'Scheduled On'], ['initialContactDate', 'Called']
+    ];
+    const copyRows = labels.map(([k, l]) => {
+      const raw = values[k] === '—' ? '' : values[k];
+      const shown = displayValues[k] === '—' ? '' : displayValues[k];
+      const isVirtualReq = k === 'pcTypeRequest' && raw === 'Virtual Requested';
+      const valHtml = shown ? (isVirtualReq ? `${chip('Virtual Requested · Pending Approval', 'warn')}` : esc(shown)) : '—';
+      return `<div class="copy-row"><span class="k">${esc(l)}</span><span class="v ${shown ? '' : 'is-empty'}">${valHtml}</span>${raw ? `<button type="button" class="btn btn-sm" data-copy="${k}" aria-label="Copy ${esc(l)}">${ico('copy', 'sm')}Copy</button>` : '<span></span>'}</div>`;
+    }).join('');
+    const schedulingNotesCard = schedulingNotes
+      ? `<div class="setup-scheduling-notes" role="note" aria-label="Scheduling Notes"><div class="setup-scheduling-notes-head"><strong>Scheduling Notes / Observations</strong><button type="button" class="btn btn-sm" data-copy="schedulingNotes" aria-label="Copy Scheduling Notes">${ico('copy', 'sm')}Copy</button></div><p class="pre">${esc(schedulingNotes)}</p></div>`
+      : '';
+    const adminSummaryItems = [
+      examDoctor ? ['Exam Doctor', examDoctor] : null,
+      visionTherapist ? ['Vision Therapist', visionTherapist] : null,
+      pcTypeRequest ? ['PC Type / Request', pcTypeDisplay] : null,
+      birthSex ? ['Birth Sex', birthSex] : null
+    ].filter(Boolean);
+    const adminSummaryHtml = adminSummaryItems.length
+      ? `<div class="setup-admin-pills">${adminSummaryItems.map(([k, v]) => `<div class="setup-admin-pill"><span>${esc(k)}</span><strong>${esc(v)}</strong></div>`).join('')}</div>`
+      : '';
     const exam = setupAppointmentPhrase(r.examDate, r.examTime), parent = setupAppointmentPhrase(r.parentMeetingDate, r.parentMeetingTime);
     const yes = (v) => String(v).toLowerCase() === 'yes';
     const tabs = [
-      { key: 'checklist', label: 'Checklist', html: `<div class="toggle-list">
+      { key: 'checklist', label: 'Checklist', html: `${schedulingNotesCard}${adminSummaryHtml}<div class="toggle-list">
           <label class="toggle"><input type="checkbox" id="setupAddCrystal" ${yes(r.addPatientCrystal) ? 'checked' : ''}><span>Add patient to Crystal<small>Create the patient’s Crystal profile.</small></span></label>
           <label class="toggle"><input type="checkbox" id="setupScheduleCrystal" ${yes(r.schedulePatientCrystal) ? 'checked' : ''}><span>Schedule patient on Crystal<small>Add the scheduled appointment(s).</small></span></label>
           <label class="toggle"><input type="checkbox" id="setupEmail" ${yes(r.sendInitialEmail) ? 'checked' : ''}><span>Send initial email<small>Send the initial patient email.</small></span></label></div>
           <label>Notes<textarea id="setupNotes" rows="4">${esc(r.notes || '')}</textarea></label>` },
-      { key: 'info', label: 'Copy details', html: `<div class="copy-list">${copyRows}</div>` },
+      { key: 'info', label: 'Copy details', html: `${schedulingNotesCard}<div class="copy-list">${copyRows}</div>` },
       { key: 'dates', label: 'Date phrases', html: `<p class="muted" style="margin-top:0">Ready-made wording for the patient’s email.</p>
           <div class="phrase-card"><div><div class="k">Exam</div><div class="v">${esc(exam || 'Date or time not available')}</div></div>${exam ? `<button type="button" class="btn btn-sm" id="copyExamPhrase">${ico('copy', 'sm')}Copy</button>` : ''}</div>
           <div class="phrase-card"><div><div class="k">Parent meeting</div><div class="v">${esc(parent || 'Date or time not available')}</div></div>${parent ? `<button type="button" class="btn btn-sm" id="copyParentPhrase">${ico('copy', 'sm')}Copy</button>` : ''}</div>
@@ -429,7 +475,7 @@
     ];
     openDrawer({
       title: r.patientName || 'Patient', accent: '#15bf35',
-      subtitle: esc([r.examType, r.examDate ? `${fmtDate(r.examDate)}${r.examTime ? ' ' + time12Value(r.examTime) : ''}` : ''].filter(Boolean).join(' · ') || 'New patient setup'),
+      subtitle: esc([r.examType, examDoctor, r.examDate ? `${fmtDate(r.examDate)}${r.examTime ? ' ' + time12Value(r.examTime) : ''}` : ''].filter(Boolean).join(' · ') || 'New patient setup'),
       chip: chip(r._state, r._state === 'Completed' ? 'ok' : 'warn'),
       actions: '<button type="button" class="btn" id="editInitialFromSetup">Edit Initial Contact / Regenerate PDF</button><button type="button" class="btn" id="addSetupToPayment">Add to Payment Tracking</button>',
       tabs, activeTab: tab || 'checklist',
