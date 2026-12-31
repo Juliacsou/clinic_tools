@@ -5,10 +5,31 @@ const fsp = fs.promises;
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const { AsyncLocalStorage } = require('async_hooks');
 const ExcelJS = require('exceljs');
 const ClinicDates = require('./us-dates');
 
-const activeInProcessLocks = new Set();
+const heldLockStorage = new AsyncLocalStorage();
+const inProcessHeld = new Set();
+const inProcessWaiters = new Map();
+
+const SENSITIVE_PAYMENT_FIELDS = Object.freeze([
+  'cardType',
+  'cardNumber',
+  'cardExpiration',
+  'cardholderName',
+  'cardZip',
+  'cardCode'
+]);
+
+function stripSensitivePaymentData(input) {
+  if (!input || typeof input !== 'object') return input;
+  const out = Array.isArray(input) ? [...input] : { ...input };
+  for (const key of SENSITIVE_PAYMENT_FIELDS) {
+    if (key in out) delete out[key];
+  }
+  return out;
+}
 
 function normalizeText(v) {
   return String(v ?? '').toLowerCase().replace(/\s+/g, ' ').replace(/[“”]/g, '"').trim();
@@ -56,80 +77,218 @@ function lockFilePath(targetPath) {
   return path.join(path.dirname(resolved), `.${path.basename(resolved)}.clinic.lock`);
 }
 
+function makeLockTimeoutError() {
+  const lockErr = new Error('Another Clinic Tools session is currently saving this file. Wait a moment and try again.');
+  lockErr.code = 'CLINIC_LOCK_TIMEOUT';
+  return lockErr;
+}
+
+function acquireInProcessSlot(resolved, deadline) {
+  if (!inProcessHeld.has(resolved)) {
+    inProcessHeld.add(resolved);
+    return Promise.resolve();
+  }
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    return Promise.reject(makeLockTimeoutError());
+  }
+  return new Promise((resolve, reject) => {
+    let queue = inProcessWaiters.get(resolved);
+    if (!queue) {
+      queue = [];
+      inProcessWaiters.set(resolved, queue);
+    }
+    const waiter = {
+      settled: false,
+      timer: null,
+      grant() {
+        if (this.settled) return false;
+        this.settled = true;
+        if (this.timer) clearTimeout(this.timer);
+        resolve();
+        return true;
+      }
+    };
+    waiter.timer = setTimeout(() => {
+      if (waiter.settled) return;
+      waiter.settled = true;
+      const q = inProcessWaiters.get(resolved);
+      if (q) {
+        const idx = q.indexOf(waiter);
+        if (idx >= 0) q.splice(idx, 1);
+        if (!q.length) inProcessWaiters.delete(resolved);
+      }
+      reject(makeLockTimeoutError());
+    }, remaining);
+    if (typeof waiter.timer.unref === 'function') waiter.timer.unref();
+    queue.push(waiter);
+  });
+}
+
+function releaseInProcessSlot(resolved) {
+  const queue = inProcessWaiters.get(resolved);
+  while (queue && queue.length) {
+    const next = queue.shift();
+    if (!queue.length) inProcessWaiters.delete(resolved);
+    if (next && next.grant()) return;
+  }
+  inProcessWaiters.delete(resolved);
+  inProcessHeld.delete(resolved);
+}
+
+async function inspectLockFile(lockPath, staleMs) {
+  const stat = await fsp.stat(lockPath);
+  const raw = await fsp.readFile(lockPath, 'utf8');
+  let meta = null;
+  try { meta = JSON.parse(raw); } catch { meta = null; }
+  const now = Date.now();
+  // Freshly opened lock file whose JSON payload is still being written
+  if (!meta && raw.length === 0 && (now - stat.mtimeMs) < 500) {
+    return { stale: false, meta: null };
+  }
+  const sameHost = !!(meta && typeof meta.host === 'string' && meta.host === os.hostname() && Number.isInteger(meta.pid) && meta.pid > 0);
+  if (sameHost) {
+    // Never evict a lock owned by a live process on this host, regardless of age.
+    if (isProcessAlive(meta.pid)) return { stale: false, meta };
+    return { stale: true, reason: 'dead-pid', meta };
+  }
+  const lastTouch = Math.max(
+    meta && Number.isFinite(meta.heartbeatAt) ? meta.heartbeatAt : 0,
+    meta && Number.isFinite(meta.acquiredAt) ? meta.acquiredAt : 0,
+    stat.mtimeMs || 0
+  );
+  if ((now - lastTouch) > staleMs) {
+    return { stale: true, reason: 'expired', meta };
+  }
+  return { stale: false, meta };
+}
+
 async function tryClearStaleLock(lockPath, staleMs) {
   try {
-    const raw = await fsp.readFile(lockPath, 'utf8');
-    let meta = null;
-    try { meta = JSON.parse(raw); } catch { meta = null; }
-    const stat = await fsp.stat(lockPath);
-    const age = Date.now() - (meta && Number.isFinite(meta.acquiredAt) ? meta.acquiredAt : stat.mtimeMs);
-    const sameHostDeadPid = meta && meta.host === os.hostname() && Number.isInteger(meta.pid) && !isProcessAlive(meta.pid);
-    if (sameHostDeadPid || age > staleMs) {
-      await fsp.unlink(lockPath).catch(() => {});
-      return true;
-    }
+    const firstCheck = await inspectLockFile(lockPath, staleMs);
+    if (!firstCheck.stale) return false;
   } catch (err) {
-    if (err && err.code === 'ENOENT') return true;
+    return !!(err && err.code === 'ENOENT');
   }
-  return false;
+
+  // Coordinate stale-lock reclamation with an exclusive guard file so two waiters
+  // cannot simultaneously remove a lock (or unlink a newly acquired replacement lock).
+  const reclaimPath = `${lockPath}.reclaim`;
+  let reclaimHandle = null;
+  try {
+    reclaimHandle = await fsp.open(reclaimPath, 'wx');
+    await reclaimHandle.writeFile(JSON.stringify({ pid: process.pid, host: os.hostname(), acquiredAt: Date.now() }), 'utf8');
+  } catch (err) {
+    if (!err || err.code !== 'EEXIST') return false;
+    // Clear an abandoned reclaim guard only if its owning PID is dead or it is older than 5s
+    try {
+      const rCheck = await inspectLockFile(reclaimPath, 5000);
+      if (rCheck.stale) await fsp.unlink(reclaimPath).catch(() => {});
+    } catch { /* ignore */ }
+    return false;
+  } finally {
+    if (reclaimHandle) await reclaimHandle.close().catch(() => {});
+  }
+
+  try {
+    const secondCheck = await inspectLockFile(lockPath, staleMs);
+    if (!secondCheck.stale) return false;
+    await fsp.unlink(lockPath).catch(() => {});
+    return true;
+  } catch (err) {
+    return !!(err && err.code === 'ENOENT');
+  } finally {
+    await fsp.unlink(reclaimPath).catch(() => {});
+  }
 }
 
 async function withFileLock(targetPath, fn, options = {}) {
   const resolved = path.resolve(targetPath);
-  if (activeInProcessLocks.has(resolved)) {
+  const currentHeld = heldLockStorage.getStore();
+  if (currentHeld && currentHeld.has(resolved)) {
     return fn();
   }
+
   const timeoutMs = options.timeoutMs ?? 4000;
   const staleMs = options.staleMs ?? 60000;
   const pollMs = options.pollMs ?? 50;
+  const heartbeatMs = options.heartbeatMs ?? Math.max(150, Math.min(5000, Math.floor(staleMs / 3)));
   const lockPath = lockFilePath(resolved);
+  const deadline = Date.now() + timeoutMs;
+
+  // 1. Serialize concurrent callers within the same process (true mutual exclusion)
+  await acquireInProcessSlot(resolved, deadline);
+
   const token = crypto.randomUUID();
-  const payload = JSON.stringify({
+  const acquiredAt = Date.now();
+  const makePayload = (heartbeatAt) => JSON.stringify({
     pid: process.pid,
     host: os.hostname(),
-    acquiredAt: Date.now(),
+    acquiredAt,
+    heartbeatAt,
     token
   });
 
-  await fsp.mkdir(path.dirname(resolved), { recursive: true });
-  const deadline = Date.now() + timeoutMs;
-  let acquired = false;
+  let osLockAcquired = false;
+  let heartbeatTimer = null;
+  let heartbeatInFlight = Promise.resolve();
 
-  while (!acquired) {
-    try {
-      const handle = await fsp.open(lockPath, 'wx');
-      try {
-        await handle.writeFile(payload, 'utf8');
-      } finally {
-        await handle.close();
-      }
-      acquired = true;
-    } catch (err) {
-      if (!err || err.code !== 'EEXIST') throw err;
-      const cleared = await tryClearStaleLock(lockPath, staleMs);
-      if (cleared) continue;
-      if (Date.now() >= deadline) {
-        const lockErr = new Error('Another Clinic Tools session is currently saving this file. Wait a moment and try again.');
-        lockErr.code = 'CLINIC_LOCK_TIMEOUT';
-        throw lockErr;
-      }
-      await sleep(pollMs);
-    }
-  }
-
-  activeInProcessLocks.add(resolved);
   try {
-    return await fn();
-  } finally {
-    activeInProcessLocks.delete(resolved);
-    try {
-      const current = await fsp.readFile(lockPath, 'utf8');
-      if (current.includes(token)) {
-        await fsp.unlink(lockPath).catch(() => {});
+    await fsp.mkdir(path.dirname(resolved), { recursive: true });
+    while (!osLockAcquired) {
+      try {
+        const handle = await fsp.open(lockPath, 'wx');
+        try {
+          await handle.writeFile(makePayload(acquiredAt), 'utf8');
+        } finally {
+          await handle.close();
+        }
+        osLockAcquired = true;
+      } catch (err) {
+        if (!err || err.code !== 'EEXIST') throw err;
+        const cleared = await tryClearStaleLock(lockPath, staleMs);
+        if (cleared) continue;
+        if (Date.now() >= deadline) {
+          throw makeLockTimeoutError();
+        }
+        await sleep(Math.min(pollMs, Math.max(1, deadline - Date.now())));
       }
-    } catch {
-      // Lock already removed.
     }
+
+    // Refresh heartbeat timestamp while long operations hold the lock (protects cross-host shares too)
+    heartbeatTimer = setInterval(() => {
+      heartbeatInFlight = heartbeatInFlight.then(async () => {
+        try {
+          const curRaw = await fsp.readFile(lockPath, 'utf8');
+          const curMeta = JSON.parse(curRaw);
+          if (curMeta && curMeta.token === token) {
+            await fsp.writeFile(lockPath, makePayload(Date.now()), 'utf8');
+          }
+        } catch {
+          // Lock already released or unavailable.
+        }
+      });
+    }, heartbeatMs);
+    if (typeof heartbeatTimer.unref === 'function') heartbeatTimer.unref();
+
+    const nextHeld = new Set(currentHeld || []);
+    nextHeld.add(resolved);
+    return await heldLockStorage.run(nextHeld, fn);
+  } finally {
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    await heartbeatInFlight.catch(() => {});
+    if (osLockAcquired) {
+      try {
+        const current = await fsp.readFile(lockPath, 'utf8');
+        const meta = JSON.parse(current);
+        if (meta && meta.token === token) {
+          await fsp.unlink(lockPath).catch(() => {});
+        }
+      } catch {
+        // Lock already removed.
+      }
+    }
+    releaseInProcessSlot(resolved);
   }
 }
 
@@ -169,11 +328,24 @@ async function safeWriteWorkbook(filePath, wb, options = {}) {
     const existsBefore = fs.existsSync(filePath);
     const currentHash = existsBefore ? fileSha256(filePath) : '';
 
-    if (expectedFileHash && existsBefore && currentHash !== expectedFileHash) {
-      throw makeConflictError(`The ${label} was modified externally or in another window since it was loaded. Refresh and review before saving.`);
+    if (expectedFileHash) {
+      if (!existsBefore) {
+        throw makeConflictError(`The ${label} disappeared or was moved before saving. Refresh and review before saving.`);
+      }
+      if (currentHash !== expectedFileHash) {
+        throw makeConflictError(`The ${label} was modified externally or in another window since it was loaded. Refresh and review before saving.`);
+      }
     }
-    if (beforeHash !== undefined && existsBefore && currentHash !== beforeHash) {
-      throw makeConflictError(`The ${label} changed on disk while preparing this update. Reload and try again.`);
+    if (beforeHash !== undefined) {
+      if (beforeHash !== '' && !existsBefore) {
+        throw makeConflictError(`The ${label} disappeared from disk while preparing this update. Reload and try again.`);
+      }
+      if (beforeHash === '' && existsBefore) {
+        throw makeConflictError(`The ${label} was created externally while preparing this update. Reload and try again.`);
+      }
+      if (beforeHash !== '' && currentHash !== beforeHash) {
+        throw makeConflictError(`The ${label} changed on disk while preparing this update. Reload and try again.`);
+      }
     }
 
     await fsp.mkdir(path.dirname(filePath), { recursive: true });
@@ -197,11 +369,22 @@ async function safeWriteWorkbook(filePath, wb, options = {}) {
         await verify(checkWb);
       }
 
-      if (beforeHash !== undefined && fs.existsSync(filePath)) {
-        const latestHash = fileSha256(filePath);
-        if (latestHash !== beforeHash) {
-          throw makeConflictError(`The ${label} was modified externally before saving completed. Your original file was not overwritten.`);
-        }
+      const existsNow = fs.existsSync(filePath);
+      const latestHash = existsNow ? fileSha256(filePath) : '';
+      if (existsBefore && !existsNow) {
+        throw makeConflictError(`The ${label} disappeared on disk before saving completed. Reload and verify before retrying.`);
+      }
+      if (!existsBefore && existsNow) {
+        throw makeConflictError(`The ${label} was created externally before saving completed. The existing file was not overwritten.`);
+      }
+      if (expectedFileHash && (!existsNow || latestHash !== expectedFileHash)) {
+        throw makeConflictError(`The ${label} was modified externally before saving completed. Your original file was not overwritten.`);
+      }
+      if (beforeHash !== undefined && latestHash !== beforeHash) {
+        throw makeConflictError(`The ${label} was modified externally before saving completed. Your original file was not overwritten.`);
+      }
+      if (existsBefore && latestHash !== currentHash) {
+        throw makeConflictError(`The ${label} was modified externally before saving completed. Your original file was not overwritten.`);
       }
 
       if (typeof backupFn === 'function' && existsBefore) {
@@ -284,6 +467,19 @@ async function writeJsonAtomic(filePath, payload, options = {}) {
       await fsp.unlink(tempPath).catch(() => {});
     }
   });
+}
+
+async function updateJsonAtomic(filePath, fallback, mutator, options = {}) {
+  return withFileLock(filePath, async () => {
+    const current = await readJsonStrict(filePath, fallback);
+    const outcome = await mutator(current);
+    if (outcome && outcome.skipWrite) {
+      return outcome.result;
+    }
+    const nextValue = outcome && Object.prototype.hasOwnProperty.call(outcome, 'value') ? outcome.value : current;
+    await writeJsonAtomic(filePath, nextValue, options);
+    return outcome && Object.prototype.hasOwnProperty.call(outcome, 'result') ? outcome.result : nextValue;
+  }, options.lockOptions || {});
 }
 
 function computeRecordHash(record) {
@@ -475,6 +671,8 @@ function findMatchingReferral(records, criteria = {}) {
 }
 
 module.exports = {
+  SENSITIVE_PAYMENT_FIELDS,
+  stripSensitivePaymentData,
   normalizeText,
   normalizePhone,
   normalizeEmail,
@@ -486,6 +684,7 @@ module.exports = {
   readJsonStrict,
   readJsonStrictSync,
   writeJsonAtomic,
+  updateJsonAtomic,
   computeRecordHash,
   normalizeGuard,
   assertExpectedRow,

@@ -221,6 +221,143 @@ const SetupFormStore = require('../src/setup-form-store');
     assert.equal(readyBlock.includes('migrateSetupWorkbook'), false, 'Startup must not auto-migrate Setup workbook');
     assert.equal(readyBlock.includes('ensureCancellationWorkbookSchema'), false, 'Startup must not auto-migrate Cancellation workbook');
 
+    // 8. In-process mutual exclusion + AsyncLocalStorage nested re-entrancy
+    const mutexTarget = path.join(tmpDir, 'mutex-target.xlsx');
+    let inCritical = 0;
+    let maxOverlap = 0;
+    const order = [];
+    await Promise.all([
+      WorkbookIO.withFileLock(mutexTarget, async () => {
+        inCritical++;
+        maxOverlap = Math.max(maxOverlap, inCritical);
+        order.push('a-start');
+        // Nested re-entrant lock on same async chain must NOT deadlock
+        await WorkbookIO.withFileLock(mutexTarget, async () => {
+          order.push('a-nested');
+        }, { timeoutMs: 200 });
+        await new Promise((r) => setTimeout(r, 80));
+        order.push('a-end');
+        inCritical--;
+      }, { timeoutMs: 2000 }),
+      WorkbookIO.withFileLock(mutexTarget, async () => {
+        inCritical++;
+        maxOverlap = Math.max(maxOverlap, inCritical);
+        order.push('b-start');
+        await new Promise((r) => setTimeout(r, 30));
+        order.push('b-end');
+        inCritical--;
+      }, { timeoutMs: 2000 })
+    ]);
+    assert.equal(maxOverlap, 1, 'Concurrent in-process callers must never enter the critical section simultaneously');
+    assert.deepEqual(order, ['a-start', 'a-nested', 'a-end', 'b-start', 'b-end']);
+
+    // 9. Active live OS process lock MUST NOT be evicted by age even when staleMs is exceeded
+    const { spawn } = require('node:child_process');
+    const longLockTarget = path.join(tmpDir, 'long-write.xlsx');
+    const holderScript = `
+      const WorkbookIO = require(${JSON.stringify(path.join(__dirname, '../src/workbook-io.js'))});
+      WorkbookIO.withFileLock(${JSON.stringify(longLockTarget)}, async () => {
+        console.log('LOCKED');
+        await new Promise(r => setTimeout(r, 450));
+      }, { staleMs: 80, heartbeatMs: 40, timeoutMs: 2000 }).then(() => process.exit(0), (e) => { console.error(e); process.exit(1); });
+    `;
+    const holder = spawn(process.execPath, ['-e', holderScript], { stdio: ['ignore', 'pipe', 'pipe'] });
+    await new Promise((resolve, reject) => {
+      let out = '';
+      holder.stdout.on('data', (chunk) => {
+        out += chunk.toString();
+        if (out.includes('LOCKED')) resolve();
+      });
+      holder.on('error', reject);
+      holder.on('exit', (code) => { if (!out.includes('LOCKED')) reject(new Error(`Holder exited early: ${code}`)); });
+    });
+    // Wait longer than staleMs (80ms) while holder is still alive, then attempt lock with short timeout
+    await new Promise((r) => setTimeout(r, 140));
+    await assert.rejects(
+      () => WorkbookIO.withFileLock(longLockTarget, async () => 'should-not-enter', { staleMs: 80, timeoutMs: 120, pollMs: 20 }),
+      (err) => err.code === 'CLINIC_LOCK_TIMEOUT',
+      'Lock owned by a live process on this host must never be evicted by age'
+    );
+    const holderExit = await new Promise((resolve) => holder.on('exit', resolve));
+    assert.equal(holderExit, 0, 'Active holder process must complete cleanly');
+
+    // 10. Real concurrent OS processes + simultaneous stale-lock reclamation (zero lost updates)
+    const sharedCounter = path.join(tmpDir, 'shared-counter.json');
+    await WorkbookIO.writeJsonAtomic(sharedCounter, { count: 0, workers: {} });
+    // Plant an abandoned dead-PID lock so both child processes race to reclaim it simultaneously
+    await fsp.writeFile(
+      WorkbookIO.lockFilePath(sharedCounter),
+      JSON.stringify({ pid: 999999, host: require('node:os').hostname(), acquiredAt: Date.now() - 120000, heartbeatAt: Date.now() - 120000, token: 'abandoned' }),
+      'utf8'
+    );
+    const workerCode = (workerId) => `
+      const WorkbookIO = require(${JSON.stringify(path.join(__dirname, '../src/workbook-io.js'))});
+      (async () => {
+        for (let i = 0; i < 12; i++) {
+          await WorkbookIO.updateJsonAtomic(${JSON.stringify(sharedCounter)}, () => ({ count: 0, workers: {} }), async (cur) => {
+            const next = cur.count + 1;
+            await new Promise(r => setTimeout(r, 5));
+            cur.count = next;
+            cur.workers[${JSON.stringify(workerId)}] = (cur.workers[${JSON.stringify(workerId)}] || 0) + 1;
+            return { value: cur };
+          }, { lockOptions: { timeoutMs: 8000, pollMs: 15 } });
+        }
+      })().then(() => process.exit(0), (e) => { console.error(e); process.exit(1); });
+    `;
+    const runChild = (code) => new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, ['-e', code], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let stderr = '';
+      child.stderr.on('data', (d) => { stderr += d.toString(); });
+      child.on('error', reject);
+      child.on('exit', (status) => {
+        if (status !== 0) reject(new Error(`Worker exited ${status}: ${stderr}`));
+        else resolve();
+      });
+    });
+    await Promise.all([runChild(workerCode('w1')), runChild(workerCode('w2'))]);
+    const finalCounter = await WorkbookIO.readJsonStrict(sharedCounter, {});
+    assert.equal(finalCounter.count, 24, 'Two concurrent OS processes must produce 24 updates with zero lost writes');
+    assert.equal(finalCounter.workers.w1, 12);
+    assert.equal(finalCounter.workers.w2, 12);
+
+    // 11. safeWriteWorkbook: disappearance and unexpected creation detection
+    const vanishPath = path.join(tmpDir, 'vanish.xlsx');
+    const wbVanish = new ExcelJS.Workbook();
+    wbVanish.addWorksheet('S').addRow(['Name']);
+    await wbVanish.xlsx.writeFile(vanishPath);
+    const vanishHash = WorkbookIO.fileSha256(vanishPath);
+
+    // 11a. File disappears during write before atomic replace
+    await assert.rejects(
+      () => WorkbookIO.safeWriteWorkbook(vanishPath, wbVanish, {
+        beforeHash: vanishHash,
+        verify: async () => { await fsp.unlink(vanishPath); }
+      }),
+      (err) => err.code === 'WORKBOOK_CONFLICT'
+    );
+    assert.equal(fs.existsSync(vanishPath), false, 'Disappeared file must not be silently recreated');
+
+    // 11b. expectedFileHash provided when file already disappeared before start
+    await assert.rejects(
+      () => WorkbookIO.safeWriteWorkbook(vanishPath, wbVanish, { expectedFileHash: vanishHash }),
+      (err) => err.code === 'WORKBOOK_CONFLICT'
+    );
+
+    // 11c. File did not exist before start, then unexpectedly created externally during write
+    const appearPath = path.join(tmpDir, 'appear.xlsx');
+    const wbExternal = new ExcelJS.Workbook();
+    wbExternal.addWorksheet('External').addRow(['KeepMe']);
+    await assert.rejects(
+      () => WorkbookIO.safeWriteWorkbook(appearPath, wbVanish, {
+        beforeHash: '',
+        verify: async () => { await wbExternal.xlsx.writeFile(appearPath); }
+      }),
+      (err) => err.code === 'WORKBOOK_CONFLICT'
+    );
+    const checkAppeared = new ExcelJS.Workbook();
+    await checkAppeared.xlsx.readFile(appearPath);
+    assert.ok(checkAppeared.getWorksheet('External'), 'Unexpectedly created external file must not be overwritten');
+
     console.log('Stage A data integrity, concurrency locks, row guards, deduplication and sidecar store: PASS');
   } finally {
     await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
