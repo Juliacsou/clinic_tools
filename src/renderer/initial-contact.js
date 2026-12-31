@@ -70,6 +70,58 @@ function splitNameExplicit(fullName) {
   return { firstName: parts[0], lastName: parts.slice(1).join(' ') };
 }
 
+function normalizeNameForCompare(v) {
+  return String(v || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function evaluatePatientNameCoherence(patientName, firstName, lastName) {
+  const full = String(patientName || '').trim().replace(/\s+/g, ' ');
+  const first = String(firstName || '').trim().replace(/\s+/g, ' ');
+  const last = String(lastName || '').trim().replace(/\s+/g, ' ');
+  const composed = composePatientName(first, last);
+  if (!composed) {
+    return { coherent: true, action: 'none', composed: '', full, reason: '' };
+  }
+  if (!full) {
+    return { coherent: true, action: 'compose', composed, full: composed, reason: '' };
+  }
+  if (normalizeNameForCompare(full) === normalizeNameForCompare(composed)) {
+    return { coherent: true, action: 'none', composed, full, reason: '' };
+  }
+  return {
+    coherent: false,
+    action: 'confirm',
+    composed,
+    full,
+    reason: `Patient Name (“${full}”) does not match First + Last Name (“${composed}”).`
+  };
+}
+
+async function resolvePatientNameCoherence(record, options = {}) {
+  const check = evaluatePatientNameCoherence(record?.patientName, record?.firstName, record?.lastName);
+  if (check.action === 'none') return { ok: true, synced: false, check };
+  if (check.action === 'compose') {
+    record.patientName = check.composed;
+    if (typeof options.onSync === 'function') options.onSync(check.composed);
+    return { ok: true, synced: true, check };
+  }
+  const prefix = options.labelPrefix || '';
+  const confirmFn = typeof options.confirmFn === 'function'
+    ? options.confirmFn
+    : (window.UX && typeof window.UX.confirm === 'function'
+      ? (cfg) => window.UX.confirm(cfg)
+      : (cfg) => Promise.resolve(typeof confirm === 'function' ? confirm(`${cfg.title}\n\n${cfg.message}`) : false));
+  const accepted = await confirmFn({
+    title: `${prefix}Patient Name does not match First & Last Name`,
+    message: `Patient Name is “${check.full}”, while First + Last Name is “${check.composed}”. Update Patient Name to “${check.composed}” before saving? Choose Cancel to edit the names manually.`,
+    confirmLabel: 'Sync Patient Name'
+  });
+  if (!accepted) return { ok: false, synced: false, check };
+  record.patientName = check.composed;
+  if (typeof options.onSync === 'function') options.onSync(check.composed);
+  return { ok: true, synced: true, check };
+}
+
 function getAdminSchedulingVisibility(state = {}) {
   const hasYoung = !!(state.youngExamType || state.youngExamDate || state.youngExamTime || state.youngWaitingList);
   const hasDev = !!(state.devExamType || state.devExamDate || state.devExamTime || state.doctor || state.devWaitingList);
@@ -318,6 +370,7 @@ function renderInitialForm(prefill = {}, context = {}) {
   const initialExamDoctor = prefill.examDoctor || prefill.doctor || '';
   const initialAdminVis = getAdminSchedulingVisibility({ ...prefill, examDoctor: initialExamDoctor });
   const initialShowFillNameBtn = !!(String(prefill.patientName || '').trim() && !String(prefill.firstName || '').trim() && !String(prefill.lastName || '').trim());
+  const initialNameCheck = evaluatePatientNameCoherence(prefill.patientName, prefill.firstName, prefill.lastName);
   appEl.innerHTML = `<div class="initial-modern-shell"><div class="section-heading"><div><a class="back" id="initialBackLink">← Back</a><h1>${context.setupRow ? 'Edit Initial Contact' : 'New Initial Contact'}</h1></div></div>
   ${familyIntakeHtml(family, allowSiblings)}
   <div class="script-switcher"><span>Script:</span><button type="button" data-script-variant="standard" class="${variant === 'standard' ? 'active' : ''}">Standard Initial Contact</button><button type="button" data-script-variant="concussion" class="${variant === 'concussion' ? 'active' : ''}">Concussion / TBI</button><button type="button" data-script-variant="amblyopia" class="${variant === 'amblyopia' ? 'active' : ''}">Amblyopia</button></div>
@@ -339,6 +392,7 @@ function renderInitialForm(prefill = {}, context = {}) {
       <label>First Name<input name="firstName" value="${esc(prefill.firstName || '')}" placeholder="For Crystal profile"></label>
       <label>Last Name<input name="lastName" value="${esc(prefill.lastName || '')}" placeholder="For Crystal profile"></label>
       <label>Birth Sex<select name="birthSex"><option value=""></option>${ADMIN_BIRTH_SEX_OPTIONS.map(x => `<option value="${x}"${selectedAttr(prefill.birthSex, x)}>${x}</option>`).join('')}</select></label>
+      <div class="span-3 name-mismatch-warn" id="adminNameMismatchWarn" role="status"${initialNameCheck.coherent ? ' hidden' : ''}><span id="adminNameMismatchText">${initialNameCheck.coherent ? '' : esc(initialNameCheck.reason)}</span><button type="button" class="btn btn-sm" id="syncAdminNameToPatient">Sync Patient Name</button></div>
       <label id="adminExamDoctorField"${initialAdminVis.showExamDoctor ? '' : ' hidden'}>Exam Doctor<select name="examDoctor"><option value=""></option>${ADMIN_DOCTOR_OPTIONS.map(x => `<option value="${x}"${selectedAttr(initialExamDoctor, x)}>${x}</option>`).join('')}</select></label>
       <label id="adminVisionTherapistField"${initialAdminVis.showVisionTherapist ? '' : ' hidden'}>Vision Therapist<input name="visionTherapist" value="${esc(prefill.visionTherapist || '')}" placeholder="Technical exam therapist (VIP/VDE)"></label>
       <label id="adminPcTypeField"${initialAdminVis.showPcType ? '' : ' hidden'}>PC Type / Request<select name="pcTypeRequest"><option value=""></option>${ADMIN_PC_TYPE_OPTIONS.map(x => `<option value="${x.value}"${selectedAttr(prefill.pcTypeRequest, x.value)}>${x.label}</option>`).join('')}</select></label>
@@ -352,6 +406,9 @@ function renderInitialForm(prefill = {}, context = {}) {
   const firstInput = document.querySelector('#initialForm [name=firstName]');
   const lastInput = document.querySelector('#initialForm [name=lastName]');
   const fillNameBtn = document.getElementById('fillAdminNameFromPatient');
+  const nameMismatchBox = document.getElementById('adminNameMismatchWarn');
+  const nameMismatchText = document.getElementById('adminNameMismatchText');
+  const syncNameBtn = document.getElementById('syncAdminNameToPatient');
   const officialDoctorEl = document.querySelector('#initialForm [name=doctor]');
   const examDoctorEl = document.querySelector('#initialForm [name=examDoctor]');
   const visionTherapistEl = document.querySelector('#initialForm [name=visionTherapist]');
@@ -364,8 +421,11 @@ function renderInitialForm(prefill = {}, context = {}) {
     if (tab) tab.textContent = nameInput.value.trim() || `Patient ${family.index + 1}`;
   };
   const syncFillNameBtn = () => {
-    if (!fillNameBtn || !nameInput || !firstInput || !lastInput) return;
-    fillNameBtn.hidden = !(nameInput.value.trim() && !firstInput.value.trim() && !lastInput.value.trim());
+    if (!nameInput || !firstInput || !lastInput) return;
+    if (fillNameBtn) fillNameBtn.hidden = !(nameInput.value.trim() && !firstInput.value.trim() && !lastInput.value.trim());
+    const check = evaluatePatientNameCoherence(nameInput.value, firstInput.value, lastInput.value);
+    if (nameMismatchBox) nameMismatchBox.hidden = check.coherent;
+    if (nameMismatchText) nameMismatchText.textContent = check.coherent ? '' : check.reason;
   };
   const syncPatientNameFromParts = () => {
     if (!nameInput || !firstInput || !lastInput) return;
@@ -392,6 +452,17 @@ function renderInitialForm(prefill = {}, context = {}) {
     lastComposedName = composePatientName(split.firstName, split.lastName);
     syncFillNameBtn();
   };
+  if (syncNameBtn) syncNameBtn.onclick = () => {
+    if (!nameInput || !firstInput || !lastInput) return;
+    const next = composePatientName(firstInput.value, lastInput.value);
+    if (next) {
+      nameInput.value = next;
+      lastComposedName = next;
+      syncSiblingTabLabel();
+      syncFillNameBtn();
+    }
+  };
+  syncFillNameBtn();
 
   const readSchedulingState = () => ({
     youngExamType: document.querySelector('#initialForm [name=youngExamType]')?.value || '',
@@ -452,10 +523,37 @@ function renderInitialForm(prefill = {}, context = {}) {
       nameInput.value = composePatientName(firstInput?.value, lastInput?.value);
       lastComposedName = nameInput.value;
       syncSiblingTabLabel();
+      syncFillNameBtn();
     }
     if (examDoctorEl && !examDoctorEl.value && officialDoctorEl?.value) {
       examDoctorEl.value = officialDoctorEl.value;
     }
+  };
+  const confirmSingleNameCoherence = async (data) => resolvePatientNameCoherence(data, {
+    onSync: (next) => {
+      if (nameInput) nameInput.value = next;
+      lastComposedName = next;
+      syncSiblingTabLabel();
+      syncFillNameBtn();
+    }
+  });
+  const confirmFamilyNameCoherence = async (patients) => {
+    for (let i = 0; i < patients.length; i++) {
+      const res = await resolvePatientNameCoherence(patients[i], {
+        labelPrefix: `Patient ${i + 1}: `,
+        onSync: (next) => {
+          family.patients[i].patientName = next;
+          if (i === family.index && nameInput) {
+            nameInput.value = next;
+            lastComposedName = next;
+            syncSiblingTabLabel();
+            syncFillNameBtn();
+          }
+        }
+      });
+      if (!res.ok) return false;
+    }
+    return true;
   };
 
   if (allowSiblings) {
@@ -512,7 +610,10 @@ function renderInitialForm(prefill = {}, context = {}) {
       family.patients[family.index] = data;
       family.patients = InitialFamily.syncShared(family.patients, data);
       let patients;
-      try { patients = family.patients.map(normalizeFamilyPatient); InitialFamily.collectNames(patients); }
+      try { patients = family.patients.map(normalizeFamilyPatient); }
+      catch (err) { showToast(errorMessage(err), 'error'); return; }
+      if (!(await confirmFamilyNameCoherence(patients))) return;
+      try { InitialFamily.collectNames(patients); }
       catch (err) { showToast(errorMessage(err), 'error'); return; }
       const reason = await window.UX.askReason({ title: 'Save this family to Schedule Incomplete?', message: 'Each child will have their own record; the same follow-up reason will be used for this call.', label: 'Reason', placeholder: 'For example: parent needs to confirm school schedules.', confirmLabel: 'Save patients' });
       if (reason === null) return;
@@ -529,6 +630,7 @@ function renderInitialForm(prefill = {}, context = {}) {
       }
       return;
     }
+    if (!(await confirmSingleNameCoherence(data)).ok) return;
     let priorReason = '';
     if (context.incompleteRow) { try { priorReason = (await window.clinicAPI.getIncomplete(context.incompleteRow))?.comments || ''; } catch {} }
     const reason = await window.UX.askReason({ title: 'Why did the schedule not get completed?', message: 'This is saved with the patient in Schedule Incomplete so you know what to say when you call back.', label: 'Reason', placeholder: 'For example: needs to check work schedule, call back Friday afternoon.', value: priorReason, confirmLabel: 'Save to Schedule Incomplete' });
@@ -545,6 +647,7 @@ function renderInitialForm(prefill = {}, context = {}) {
     ensureCoherentAdminFields();
     const data = collectForm(document.getElementById('initialForm'));
     if (!data.examDoctor && data.doctor) data.examDoctor = data.doctor;
+    if (!(await confirmSingleNameCoherence(data)).ok) return;
     try {
       normalizeDates(data, [['date', 'Date'], ['dob', 'D.O.B.'], ['youngExamDate', 'Young Child Exam Date'], ['devExamDate', 'Exam Date'], ['parentMeetingDate', 'Parent Meeting Date'], ['waitlistDate', 'Waitlist Date']]);
       normalizeTimes(data, [['youngExamTime', 'Exam Time'], ['devExamTime', 'Exam Time'], ['parentMeetingTime', 'Parent Meeting Time']]);
@@ -563,14 +666,15 @@ function renderInitialForm(prefill = {}, context = {}) {
       normalizeTimes(data, [['youngExamTime', 'Exam Time'], ['devExamTime', 'Exam Time'], ['parentMeetingTime', 'Parent Meeting Time']]);
     } catch (err) { showToast(errorMessage(err), 'error'); return; }
     data.devExamType = normalizeExamType(data.devExamType);
-    const safeData = familyWithoutCardData(data);
-    currentInitialForm = safeData;
     if (allowSiblings && family.patients.length > 1) {
       family.patients[family.index] = data;
       family.patients = InitialFamily.syncShared(family.patients, data);
       let patients;
       try {
         patients = family.patients.map(normalizeFamilyPatient).map(familyWithoutCardData);
+      } catch (err) { showToast(errorMessage(err), 'error'); return; }
+      if (!(await confirmFamilyNameCoherence(patients))) return;
+      try {
         InitialFamily.collectNames(patients);
       } catch (err) { showToast(errorMessage(err), 'error'); return; }
       const button = e.currentTarget.querySelector('[type=submit]');
@@ -597,6 +701,9 @@ function renderInitialForm(prefill = {}, context = {}) {
       }
       return;
     }
+    if (!(await confirmSingleNameCoherence(data)).ok) return;
+    const safeData = familyWithoutCardData(data);
+    currentInitialForm = safeData;
     if (context.setupRow) {
       try {
         await saveInitialFormBackToSetup(context.setupRow, safeData, context.setupGuard || null);

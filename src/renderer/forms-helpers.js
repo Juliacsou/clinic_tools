@@ -177,30 +177,71 @@ function renderSetupForm(rowNumber = null, r = {}) {
     ['In-Person', 'In-Person'],
     ['Virtual Requested', 'Virtual Requested (pending approval)']
   ];
-  appEl.innerHTML = `<div class="form-shell"><div class="section-heading"><div><a class="back" id="backSetup">← Back to New Patient Setup</a><h1>${isEdit ? 'Edit Patient Setup' : 'Add Patient to New Patient Setup'}</h1><p class="muted">Use this only when a patient needs to be added manually.</p></div></div><form id="setupForm" class="form-card"><h2>Patient Information</h2><div class="grid three"><label>Initial Contact Date${dateTextInput('initialContactDate', r.initialContactDate || '')}</label><label>Scheduled On${dateTextInput('scheduledOn', r.scheduledOn || todayIso())}</label><label>Patient Name *<input name="patientName" required value="${esc(r.patientName || '')}"></label><label>First Name<input name="firstName" value="${esc(r.firstName || '')}"></label><label>Last Name<input name="lastName" value="${esc(r.lastName || '')}"></label><label>Birth Sex<select name="birthSex"><option value=""></option>${birthSexOpts.map(x => `<option value="${x}"${selectedAttr(r.birthSex, x)}>${x}</option>`).join('')}</select></label><label>Age<input type="number" min="0" max="130" name="age" value="${esc(r.age || '')}"></label><label>DOB${dateTextInput('dob', r.dob || '')}</label><label>Parent Name<input name="parentName" value="${esc(r.parentName || '')}"></label><label>Phone<input name="phone" value="${esc(r.phone || '')}"></label><label>Email<input name="email" value="${esc(r.email || '')}"></label><label>Grade<input name="grade" value="${esc(r.grade || '')}"></label><label>Referral Source<input name="referralSource" value="${esc(r.referralSource || '')}"></label><label>Amblyopia / Strabismus<select name="amblyopiaStrabismus"><option value="No">No</option><option value="Yes" ${String(r.amblyopiaStrabismus || '').toLowerCase() === 'yes' ? 'selected' : ''}>Yes</option></select></label></div><h2>Appointments &amp; Administrative Details</h2><div class="grid three"><label>Exam Type<input name="examType" value="${esc(r.examType || '')}"></label><label>Exam Doctor<select name="examDoctor"><option value=""></option>${doctorOpts.map(x => `<option value="${x}"${selectedAttr(r.examDoctor, x)}>${x}</option>`).join('')}</select></label><label>Vision Therapist<input name="visionTherapist" value="${esc(r.visionTherapist || '')}" placeholder="Technical exam therapist (VIP/VDE)"></label><label>Exam Date${dateTextInput('examDate', r.examDate || '')}</label><label>Exam Time${timeTextInput('examTime', r.examTime || '')}</label><label>Parent Meeting Date${dateTextInput('parentMeetingDate', r.parentMeetingDate || '')}</label><label>Parent Meeting Time${timeTextInput('parentMeetingTime', r.parentMeetingTime || '')}</label><label>PC Type / Request<select name="pcTypeRequest"><option value=""></option>${pcOpts.map(([v, l]) => `<option value="${v}"${selectedAttr(r.pcTypeRequest, v)}>${l}</option>`).join('')}</select></label><label class="span-3">Scheduling Notes / Observations<textarea name="schedulingNotes" rows="3">${esc(r.schedulingNotes || '')}</textarea></label></div><h2>Setup Tracking</h2><div class="grid three"><label>Add Patient to Crystal<select name="addPatientCrystal"><option value=""></option><option value="YES" ${String(r.addPatientCrystal).toUpperCase() === 'YES' ? 'selected' : ''}>YES</option></select></label><label>Schedule Patient on Crystal<select name="schedulePatientCrystal"><option value=""></option><option value="YES" ${String(r.schedulePatientCrystal).toUpperCase() === 'YES' ? 'selected' : ''}>YES</option></select></label><label>Send Initial Email<select name="sendInitialEmail"><option value=""></option><option value="YES" ${String(r.sendInitialEmail).toUpperCase() === 'YES' ? 'selected' : ''}>YES</option></select></label><label class="span-3">Notes<textarea name="notes">${esc(r.notes || '')}</textarea></label></div><div class="form-actions"><button type="button" class="btn" id="cancelSetupForm">Cancel</button><button type="submit" class="btn btn-primary">${isEdit ? 'Save Changes' : 'Add Patient'}</button></div></form></div>`;
+  const initialCheck = evaluatePatientNameCoherence(r.patientName, r.firstName, r.lastName);
+  const showFillSetupName = !!(String(r.patientName || '').trim() && !String(r.firstName || '').trim() && !String(r.lastName || '').trim());
+  appEl.innerHTML = `<div class="form-shell"><div class="section-heading"><div><a class="back" id="backSetup">← Back to New Patient Setup</a><h1>${isEdit ? 'Edit Patient Setup' : 'Add Patient to New Patient Setup'}</h1><p class="muted">Use this only when a patient needs to be added manually.</p></div></div><form id="setupForm" class="form-card"><h2>Patient Information</h2><div class="grid three"><label>Initial Contact Date${dateTextInput('initialContactDate', r.initialContactDate || '')}</label><label>Scheduled On${dateTextInput('scheduledOn', r.scheduledOn || todayIso())}</label><label>Patient Name *<input name="patientName" required value="${esc(r.patientName || '')}"></label><label>First Name<input name="firstName" value="${esc(r.firstName || '')}"></label><label>Last Name<input name="lastName" value="${esc(r.lastName || '')}"></label><label>Birth Sex<select name="birthSex"><option value=""></option>${birthSexOpts.map(x => `<option value="${x}"${selectedAttr(r.birthSex, x)}>${x}</option>`).join('')}</select></label><div class="span-3 setup-name-tools"><button type="button" class="btn btn-sm" id="fillSetupNameFromPatient"${showFillSetupName ? '' : ' hidden'}>Fill First &amp; Last from Patient Name</button><div class="name-mismatch-warn" id="setupNameMismatchWarn" role="status"${initialCheck.coherent ? ' hidden' : ''}><span id="setupNameMismatchText">${initialCheck.coherent ? '' : esc(initialCheck.reason)}</span><button type="button" class="btn btn-sm" id="syncSetupNameToPatient">Sync Patient Name</button></div></div><label>Age<input type="number" min="0" max="130" name="age" value="${esc(r.age || '')}"></label><label>DOB${dateTextInput('dob', r.dob || '')}</label><label>Parent Name<input name="parentName" value="${esc(r.parentName || '')}"></label><label>Phone<input name="phone" value="${esc(r.phone || '')}"></label><label>Email<input name="email" value="${esc(r.email || '')}"></label><label>Grade<input name="grade" value="${esc(r.grade || '')}"></label><label>Referral Source<input name="referralSource" value="${esc(r.referralSource || '')}"></label><label>Amblyopia / Strabismus<select name="amblyopiaStrabismus"><option value="No">No</option><option value="Yes" ${String(r.amblyopiaStrabismus || '').toLowerCase() === 'yes' ? 'selected' : ''}>Yes</option></select></label></div><h2>Appointments &amp; Administrative Details</h2><div class="grid three"><label>Exam Type<input name="examType" value="${esc(r.examType || '')}"></label><label>Exam Doctor<select name="examDoctor"><option value=""></option>${doctorOpts.map(x => `<option value="${x}"${selectedAttr(r.examDoctor, x)}>${x}</option>`).join('')}</select></label><label>Vision Therapist<input name="visionTherapist" value="${esc(r.visionTherapist || '')}" placeholder="Technical exam therapist (VIP/VDE)"></label><label>Exam Date${dateTextInput('examDate', r.examDate || '')}</label><label>Exam Time${timeTextInput('examTime', r.examTime || '')}</label><label>Parent Meeting Date${dateTextInput('parentMeetingDate', r.parentMeetingDate || '')}</label><label>Parent Meeting Time${timeTextInput('parentMeetingTime', r.parentMeetingTime || '')}</label><label>PC Type / Request<select name="pcTypeRequest"><option value=""></option>${pcOpts.map(([v, l]) => `<option value="${v}"${selectedAttr(r.pcTypeRequest, v)}>${l}</option>`).join('')}</select></label><label class="span-3">Scheduling Notes / Observations<textarea name="schedulingNotes" rows="3">${esc(r.schedulingNotes || '')}</textarea></label></div><h2>Setup Tracking</h2><div class="grid three"><label>Add Patient to Crystal<select name="addPatientCrystal"><option value=""></option><option value="YES" ${String(r.addPatientCrystal).toUpperCase() === 'YES' ? 'selected' : ''}>YES</option></select></label><label>Schedule Patient on Crystal<select name="schedulePatientCrystal"><option value=""></option><option value="YES" ${String(r.schedulePatientCrystal).toUpperCase() === 'YES' ? 'selected' : ''}>YES</option></select></label><label>Send Initial Email<select name="sendInitialEmail"><option value=""></option><option value="YES" ${String(r.sendInitialEmail).toUpperCase() === 'YES' ? 'selected' : ''}>YES</option></select></label><label class="span-3">Notes<textarea name="notes">${esc(r.notes || '')}</textarea></label></div><div class="form-actions"><button type="button" class="btn" id="cancelSetupForm">Cancel</button><button type="submit" class="btn btn-primary">${isEdit ? 'Save Changes' : 'Add Patient'}</button></div></form></div>`;
   document.getElementById('backSetup').onclick = renderSetupLanding;
   document.getElementById('cancelSetupForm').onclick = renderSetupLanding;
   const setupForm = document.getElementById('setupForm');
   const pName = setupForm?.querySelector('[name=patientName]');
   const fName = setupForm?.querySelector('[name=firstName]');
   const lName = setupForm?.querySelector('[name=lastName]');
-  const compose = (a, b) => [String(a || '').trim(), String(b || '').trim()].filter(Boolean).join(' ');
-  let lastComposed = compose(r.firstName, r.lastName);
+  const fillBtn = document.getElementById('fillSetupNameFromPatient');
+  const mismatchBox = document.getElementById('setupNameMismatchWarn');
+  const mismatchText = document.getElementById('setupNameMismatchText');
+  const syncBtn = document.getElementById('syncSetupNameToPatient');
+  let lastComposed = composePatientName(r.firstName, r.lastName);
+  const syncSetupNameUi = () => {
+    if (!pName || !fName || !lName) return;
+    if (fillBtn) fillBtn.hidden = !(pName.value.trim() && !fName.value.trim() && !lName.value.trim());
+    const check = evaluatePatientNameCoherence(pName.value, fName.value, lName.value);
+    if (mismatchBox) mismatchBox.hidden = check.coherent;
+    if (mismatchText) mismatchText.textContent = check.coherent ? '' : check.reason;
+  };
   const syncSetupName = () => {
     if (!pName || !fName || !lName) return;
-    const next = compose(fName.value, lName.value);
+    const next = composePatientName(fName.value, lName.value);
     const cur = pName.value.trim();
     if (!cur || cur === lastComposed) pName.value = next;
     lastComposed = next;
+    syncSetupNameUi();
   };
   if (fName) fName.addEventListener('input', syncSetupName);
   if (lName) lName.addEventListener('input', syncSetupName);
+  if (pName) pName.addEventListener('input', syncSetupNameUi);
+  if (fillBtn) fillBtn.onclick = () => {
+    if (!pName || !fName || !lName) return;
+    const split = splitNameExplicit(pName.value);
+    fName.value = split.firstName;
+    lName.value = split.lastName;
+    lastComposed = composePatientName(split.firstName, split.lastName);
+    syncSetupNameUi();
+  };
+  if (syncBtn) syncBtn.onclick = () => {
+    if (!pName || !fName || !lName) return;
+    const next = composePatientName(fName.value, lName.value);
+    if (next) {
+      pName.value = next;
+      lastComposed = next;
+      syncSetupNameUi();
+    }
+  };
+  syncSetupNameUi();
   setupForm.onsubmit = async e => {
     e.preventDefault();
     if (pName && !pName.value.trim() && (fName?.value.trim() || lName?.value.trim())) {
-      pName.value = compose(fName?.value, lName?.value);
+      pName.value = composePatientName(fName?.value, lName?.value);
+      lastComposed = pName.value;
     }
     const data = Object.fromEntries(new FormData(e.currentTarget).entries());
+    const nameCheck = await resolvePatientNameCoherence(data, {
+      onSync: (next) => {
+        if (pName) pName.value = next;
+        lastComposed = next;
+        syncSetupNameUi();
+      }
+    });
+    if (!nameCheck.ok) return;
     try {
       normalizeDates(data, [['scheduledOn', 'Scheduled On'], ['initialContactDate', 'Initial Contact Date'], ['dob', 'DOB'], ['examDate', 'Exam Date'], ['parentMeetingDate', 'Parent Meeting Date'], ['waitlistDate', 'Waitlist Date']]);
       normalizeTimes(data, [['examTime', 'Exam Time'], ['parentMeetingTime', 'Parent Meeting Time']]);

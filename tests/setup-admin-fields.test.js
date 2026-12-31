@@ -776,6 +776,147 @@ function createInteractiveDomStub() {
     assert.equal(reopenedLegacyFallback.birthSex, 'Female', 'Legacy record missing column may still read sidecar value');
     assert.equal(reopenedLegacyFallback.examDoctor, 'Dr. Chi', 'Legacy record missing column may still read sidecar doctor');
 
+    // ------------------------------------------------------------------
+    // 10. Name coherence (Patient Name vs First Name + Last Name) in Initial Contact & Manual Setup Form
+    // ------------------------------------------------------------------
+    // 10a. Pure helper behavior: legacy untouched, auto-compose when patientName empty, confirm on divergence
+    assert.equal(uiSandbox.evaluatePatientNameCoherence('Legacy Maria Clara', '', '').coherent, true, 'Legacy name without parts must be coherent without guessing');
+    const autoCompRec = { patientName: '', firstName: 'Sofia', lastName: 'Martins' };
+    const autoCompRes = await uiSandbox.resolvePatientNameCoherence(autoCompRec);
+    assert.equal(autoCompRes.ok, true);
+    assert.equal(autoCompRec.patientName, 'Sofia Martins');
+
+    const divergeCancelRec = { patientName: 'Different Person', firstName: 'Sofia', lastName: 'Martins' };
+    let confirmPromptCount = 0;
+    const cancelRes = await uiSandbox.resolvePatientNameCoherence(divergeCancelRec, {
+      confirmFn: async () => { confirmPromptCount += 1; return false; }
+    });
+    assert.equal(confirmPromptCount, 1);
+    assert.equal(cancelRes.ok, false, 'Canceling divergence confirmation must abort save');
+    assert.equal(divergeCancelRec.patientName, 'Different Person');
+
+    const divergeAcceptRec = { patientName: 'Different Person', firstName: 'Sofia', lastName: 'Martins' };
+    const acceptRes = await uiSandbox.resolvePatientNameCoherence(divergeAcceptRec, {
+      confirmFn: async () => true
+    });
+    assert.equal(acceptRes.ok, true);
+    assert.equal(divergeAcceptRec.patientName, 'Sofia Martins', 'Confirming divergence must synchronize Patient Name coherently');
+
+    // 10b. Live Initial Contact UI mismatch warning + Sync button + submit gate
+    dom.resetFromPrefill({});
+    let initialConfirmReply = false;
+    let initialConfirmCalls = 0;
+    let initialPdfPayload = null;
+    uiSandbox.window.UX.confirm = async () => { initialConfirmCalls += 1; return initialConfirmReply; };
+    uiSandbox.window.clinicAPI.generateInitialPdf = async (p) => { initialPdfPayload = p; return null; };
+    uiSandbox.collectForm = () => {
+      const out = {};
+      for (const [k, el] of dom.elementsByName.entries()) out[k] = el.value;
+      out.date = '04/15/2026';
+      return out;
+    };
+    uiSandbox.normalizeDates = (d) => d;
+    uiSandbox.normalizeTimes = (d) => d;
+    uiSandbox.showToast = () => {};
+    uiSandbox.renderInitialForm({}, {});
+    dom.elementsByName.get('firstName').value = 'Lucas';
+    dom.elementsByName.get('firstName').dispatch('input');
+    dom.elementsByName.get('lastName').value = 'Oliveira';
+    dom.elementsByName.get('lastName').dispatch('input');
+    assert.equal(dom.elementsById.get('adminNameMismatchWarn').hidden, true);
+    // User manually edits Patient Name to contradict First + Last
+    dom.elementsByName.get('patientName').value = 'Mateus Pereira';
+    dom.elementsByName.get('patientName').dispatch('input');
+    assert.equal(dom.elementsById.get('adminNameMismatchWarn').hidden, false, 'Inline mismatch warning must appear when Patient Name diverges from First + Last');
+    // Submit with cancel -> must NOT call generateInitialPdf
+    initialConfirmReply = false;
+    await dom.elementsById.get('initialForm').onsubmit({ preventDefault() {}, currentTarget: dom.elementsById.get('initialForm') });
+    assert.equal(initialConfirmCalls, 1);
+    assert.equal(initialPdfPayload, null, 'Initial Contact submit must NOT save silently when names diverge and user cancels');
+    // Submit with confirm -> syncs Patient Name to "Lucas Oliveira" and proceeds
+    initialConfirmReply = true;
+    await dom.elementsById.get('initialForm').onsubmit({ preventDefault() {}, currentTarget: dom.elementsById.get('initialForm') });
+    assert.equal(initialConfirmCalls, 2);
+    assert.ok(initialPdfPayload && initialPdfPayload.patientName === 'Lucas Oliveira', 'Confirming divergence must pass synchronized Patient Name to PDF/save');
+    assert.equal(dom.elementsByName.get('patientName').value, 'Lucas Oliveira');
+    assert.equal(dom.elementsById.get('adminNameMismatchWarn').hidden, true);
+
+    // 10c. Manual New Patient Setup form (renderSetupForm): legacy untouched + mismatch confirmation gate
+    const formsHelpersSrc = fs.readFileSync(path.join(ROOT, 'src', 'renderer', 'forms-helpers.js'), 'utf8');
+    let setupSavedPayload = null;
+    let setupConfirmReply = false;
+    let setupConfirmCalls = 0;
+    const setupElsById = new Map();
+    const setupElsByName = new Map();
+    const makeSetupEl = (val = '') => {
+      const listeners = {};
+      return {
+        value: val, hidden: false, textContent: '', onclick: null, onsubmit: null,
+        addEventListener(t, fn) { (listeners[t] = listeners[t] || []).push(fn); },
+        dispatch(t) { for (const fn of listeners[t] || []) fn({ target: this, currentTarget: this }); },
+        querySelector(sel) {
+          const m = /\[name=([^\]]+)\]/.exec(sel);
+          if (m) {
+            if (!setupElsByName.has(m[1])) setupElsByName.set(m[1], makeSetupEl());
+            return setupElsByName.get(m[1]);
+          }
+          return makeSetupEl();
+        }
+      };
+    };
+    const setupFormSandbox = {
+      ...uiSandbox,
+      window: {
+        clinicAPI: {
+          addSetup: async (d) => { setupSavedPayload = d; },
+          updateSetup: async (_, d) => { setupSavedPayload = d; }
+        },
+        UX: {
+          confirm: async () => { setupConfirmCalls += 1; return setupConfirmReply; },
+          rowGuard: () => null
+        }
+      },
+      appEl: { innerHTML: '' },
+      document: {
+        getElementById(id) {
+          if (!setupElsById.has(id)) setupElsById.set(id, makeSetupEl());
+          return setupElsById.get(id);
+        },
+        querySelector() { return makeSetupEl(); },
+        querySelectorAll() { return []; }
+      },
+      FormData: class FakeFormData {
+        entries() { return [...setupElsByName.entries()].map(([k, el]) => [k, el.value]); }
+      },
+      renderSetupLanding() {},
+      errorMessage: (e) => String(e?.message || e)
+    };
+    vm.runInNewContext(initialContactSrc + '\n' + formsHelpersSrc, setupFormSandbox);
+    // Legacy record in manual Setup form: no guessing
+    setupElsById.clear(); setupElsByName.clear();
+    setupElsByName.set('patientName', makeSetupEl('Legacy Manual Name'));
+    setupElsByName.set('firstName', makeSetupEl(''));
+    setupElsByName.set('lastName', makeSetupEl(''));
+    setupFormSandbox.renderSetupForm(null, { patientName: 'Legacy Manual Name' });
+    assert.equal(setupElsByName.get('firstName').value, '', 'Manual Setup form must NOT guess First Name for legacy record');
+    assert.equal(setupElsByName.get('lastName').value, '', 'Manual Setup form must NOT guess Last Name for legacy record');
+    assert.equal(setupElsById.get('fillSetupNameFromPatient').hidden, false);
+    assert.equal(setupElsById.get('setupNameMismatchWarn').hidden, true);
+    // Introduce contradiction in manual Setup form
+    setupElsByName.get('firstName').value = 'Clara';
+    setupElsByName.get('firstName').dispatch('input');
+    setupElsByName.get('lastName').value = 'Mendes';
+    setupElsByName.get('lastName').dispatch('input');
+    assert.equal(setupElsById.get('setupNameMismatchWarn').hidden, false, 'Manual Setup form must flag mismatch when Patient Name diverges from First + Last');
+    setupConfirmReply = false;
+    await setupElsById.get('setupForm').onsubmit({ preventDefault() {}, currentTarget: setupElsById.get('setupForm') });
+    assert.equal(setupConfirmCalls, 1);
+    assert.equal(setupSavedPayload, null, 'Manual Setup form must NOT save contradictory names when user cancels');
+    setupConfirmReply = true;
+    await setupElsById.get('setupForm').onsubmit({ preventDefault() {}, currentTarget: setupElsById.get('setupForm') });
+    assert.equal(setupConfirmCalls, 2);
+    assert.ok(setupSavedPayload && setupSavedPayload.patientName === 'Clara Mendes', 'Manual Setup form must sync Patient Name on confirm before saving');
+
     console.log('Stage 1 administrative fields, legacy migration, Schedule Incomplete handoff, family independence, Setup copy UI, and script/PDF preservation: PASS');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
