@@ -36,9 +36,28 @@ const SETUP_FIELDS = [
   { key: 'sendInitialEmail', label: 'Send Initial Email' },
   { key: 'notes', label: 'Notes' },
   { key: 'scheduledOn', label: 'Scheduled On' },
-  { key: 'amblyopiaStrabismus', label: 'Amblyopia/Strabismus' }
+  { key: 'amblyopiaStrabismus', label: 'Amblyopia/Strabismus' },
+  { key: 'firstName', label: 'First Name' },
+  { key: 'lastName', label: 'Last Name' },
+  { key: 'birthSex', label: 'Birth Sex' },
+  { key: 'examDoctor', label: 'Exam Doctor' },
+  { key: 'visionTherapist', label: 'Vision Therapist' },
+  { key: 'pcTypeRequest', label: 'PC Type / Request' },
+  { key: 'schedulingNotes', label: 'Scheduling Notes' }
 ];
 const SETUP_DATE_KEYS = new Set(['initialContactDate', 'dob', 'examDate', 'parentMeetingDate', 'scheduledOn']);
+const SETUP_MIGRATABLE_COLUMNS = [
+  { label: 'Scheduled On', width: 18 },
+  { label: 'Amblyopia/Strabismus', width: 22 },
+  { label: 'First Name', width: 18 },
+  { label: 'Last Name', width: 18 },
+  { label: 'Birth Sex', width: 14 },
+  { label: 'Exam Doctor', width: 18 },
+  { label: 'Vision Therapist', width: 22 },
+  { label: 'PC Type / Request', width: 22 },
+  { label: 'Scheduling Notes', width: 36 }
+];
+const SETUP_ADMIN_KEYS = ['firstName', 'lastName', 'birthSex', 'examDoctor', 'visionTherapist', 'pcTypeRequest', 'schedulingNotes'];
 
 function setupState(rec) {
   const done = ['addPatientCrystal', 'schedulePatientCrystal', 'sendInitialEmail'].every(k => normalizeHeader(rec[k]) === 'yes');
@@ -69,7 +88,14 @@ function setupPayloadFromInitial(formData) {
     sendInitialEmail: '',
     notes: '',
     scheduledOn: localTodayISO(),
-    amblyopiaStrabismus: isAmblyopiaStrabismus(formData)
+    amblyopiaStrabismus: isAmblyopiaStrabismus(formData),
+    firstName: formData.firstName || '',
+    lastName: formData.lastName || '',
+    birthSex: formData.birthSex || '',
+    examDoctor: formData.examDoctor || formData.doctor || '',
+    visionTherapist: formData.visionTherapist || '',
+    pcTypeRequest: formData.pcTypeRequest || '',
+    schedulingNotes: formData.schedulingNotes || ''
   };
 }
 
@@ -88,31 +114,24 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
       const ws = wb.getWorksheet('New Patient Setup') || wb.worksheets[0];
       if (!ws) throw new Error('Missing New Patient Setup worksheet.');
       const existingHeaders = new Set();
+      let last = 0;
       for (let c = 1; c <= ws.columnCount; c++) {
         const val = String(ws.getCell(1, c).value || '').trim();
-        if (val) existingHeaders.add(val);
+        if (val) {
+          existingHeaders.add(val);
+          last = c;
+        }
       }
+      const styleSourceCol = last;
       let changed = false;
-      if (!existingHeaders.has('Scheduled On')) {
-        let last = 0;
-        for (let c = 1; c <= ws.columnCount; c++) { if (ws.getCell(1, c).value) last = c; }
-        const c = last + 1;
-        ws.getCell(1, c).value = 'Scheduled On';
-        const prevStyle = ws.getCell(1, last).style;
-        if (prevStyle) ws.getCell(1, c).style = JSON.parse(JSON.stringify(prevStyle));
-        ws.getColumn(c).width = 18;
-        existingHeaders.add('Scheduled On');
-        changed = true;
-      }
-      if (!existingHeaders.has('Amblyopia/Strabismus')) {
-        let last = 0;
-        for (let c = 1; c <= ws.columnCount; c++) { if (ws.getCell(1, c).value) last = c; }
-        const c = last + 1;
-        ws.getCell(1, c).value = 'Amblyopia/Strabismus';
-        const prevStyle = ws.getCell(1, last).style;
-        if (prevStyle) ws.getCell(1, c).style = JSON.parse(JSON.stringify(prevStyle));
-        ws.getColumn(c).width = 22;
-        existingHeaders.add('Amblyopia/Strabismus');
+      for (const colDef of SETUP_MIGRATABLE_COLUMNS) {
+        if (existingHeaders.has(colDef.label)) continue;
+        last += 1;
+        ws.getCell(1, last).value = colDef.label;
+        const prevStyle = styleSourceCol ? ws.getCell(1, styleSourceCol).style : null;
+        if (prevStyle) ws.getCell(1, last).style = JSON.parse(JSON.stringify(prevStyle));
+        ws.getColumn(last).width = colDef.width;
+        existingHeaders.add(colDef.label);
         changed = true;
       }
       if (!changed) return false;
@@ -124,7 +143,9 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
           const checkWs = check.getWorksheet('New Patient Setup') || check.worksheets[0];
           const checkHeaders = new Set();
           for (let c = 1; c <= checkWs.columnCount; c++) checkHeaders.add(String(checkWs.getCell(1, c).value || '').trim());
-          if (!checkHeaders.has('Amblyopia/Strabismus')) throw new Error('Amblyopia/Strabismus migration verification failed');
+          for (const colDef of SETUP_MIGRATABLE_COLUMNS) {
+            if (!checkHeaders.has(colDef.label)) throw new Error(`${colDef.label} migration verification failed`);
+          }
         }
       });
       return true;
@@ -263,6 +284,15 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
           const ambCell = ws.getCell(r, headerMap['Amblyopia/Strabismus']);
           if (!hasValue(ambCell.value) || data.amblyopiaStrabismus === 'Yes') {
             ambCell.value = data.amblyopiaStrabismus;
+            updated = true;
+          }
+        }
+        for (const f of SETUP_FIELDS) {
+          if (!SETUP_ADMIN_KEYS.includes(f.key)) continue;
+          if (!headerMap[f.label] || !hasValue(data[f.key])) continue;
+          const cell = ws.getCell(r, headerMap[f.label]);
+          if (!hasValue(cell.value)) {
+            cell.value = excelCellValue(data[f.key]);
             updated = true;
           }
         }

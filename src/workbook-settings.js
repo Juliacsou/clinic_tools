@@ -119,7 +119,19 @@ function validateHeaderSet(rowHeaders, allLabels, optionalLabels = []) {
   };
 }
 
-function validateSetupHeaders(rowHeaders, allLabels, optionalLabels = ['Scheduled On', 'Amblyopia/Strabismus']) {
+const SETUP_OPTIONAL_HEADERS = Object.freeze([
+  'Scheduled On',
+  'Amblyopia/Strabismus',
+  'First Name',
+  'Last Name',
+  'Birth Sex',
+  'Exam Doctor',
+  'Vision Therapist',
+  'PC Type / Request',
+  'Scheduling Notes'
+]);
+
+function validateSetupHeaders(rowHeaders, allLabels, optionalLabels = SETUP_OPTIONAL_HEADERS) {
   return validateHeaderSet(rowHeaders, allLabels, optionalLabels);
 }
 
