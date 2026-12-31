@@ -52,6 +52,38 @@ function symptomCheckboxes(p = {}) {
   return items.map(([k, l]) => `<label class="check-option"><input type="checkbox" name="${k}"${p[k] ? ' checked' : ''}><span>${l}</span></label>`).join('');
 }
 
+const ADMIN_DOCTOR_OPTIONS = Object.freeze(['Dr. McDermed', 'Dr. Chi']);
+const ADMIN_BIRTH_SEX_OPTIONS = Object.freeze(['Male', 'Female']);
+const ADMIN_PC_TYPE_OPTIONS = Object.freeze([
+  { value: 'In-Person', label: 'In-Person' },
+  { value: 'Virtual Requested', label: 'Virtual Requested (pending approval)' }
+]);
+const ADMIN_FIELD_KEYS = Object.freeze(['firstName', 'lastName', 'birthSex', 'examDoctor', 'visionTherapist', 'pcTypeRequest', 'schedulingNotes']);
+
+function composePatientName(firstName, lastName) {
+  return [String(firstName || '').trim(), String(lastName || '').trim()].filter(Boolean).join(' ');
+}
+
+function splitNameExplicit(fullName) {
+  const parts = String(fullName || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length <= 1) return { firstName: parts[0] || '', lastName: '' };
+  return { firstName: parts[0], lastName: parts.slice(1).join(' ') };
+}
+
+function getAdminSchedulingVisibility(state = {}) {
+  const hasYoung = !!(state.youngExamType || state.youngExamDate || state.youngExamTime || state.youngWaitingList);
+  const hasDev = !!(state.devExamType || state.devExamDate || state.devExamTime || state.doctor || state.devWaitingList);
+  const hasPc = !!(state.parentMeetingDate || state.parentMeetingTime || state.devExamType === 'VDE' || state.devExamType === 'VIP');
+  return {
+    hasYoung,
+    hasDev,
+    hasPc,
+    showExamDoctor: hasYoung || hasDev || !!String(state.examDoctor || '').trim(),
+    showVisionTherapist: hasDev || !!String(state.visionTherapist || '').trim(),
+    showPcType: hasPc || !!String(state.pcTypeRequest || '').trim()
+  };
+}
+
 function setupUpdatePayloadFromForm(data) {
   return {
     initialContactDate: data.date || '', patientName: data.patientName || '', age: data.age || '', dob: data.dob || '',
@@ -60,7 +92,14 @@ function setupUpdatePayloadFromForm(data) {
     examDate: data.devExamDate || data.youngExamDate || '',
     examTime: data.devExamTime || data.youngExamTime || '',
     parentMeetingDate: data.parentMeetingDate || '', parentMeetingTime: data.parentMeetingTime || '',
-    amblyopiaStrabismus: (data.doctorAmblyopia || data.doctorStrabismus || data.sym_amblyopia || String(data.amblyopiaStrabismus || '').toLowerCase() === 'yes' || data.amblyopiaStrabismus === true) ? 'Yes' : 'No'
+    amblyopiaStrabismus: (data.doctorAmblyopia || data.doctorStrabismus || data.sym_amblyopia || String(data.amblyopiaStrabismus || '').toLowerCase() === 'yes' || data.amblyopiaStrabismus === true) ? 'Yes' : 'No',
+    firstName: data.firstName || '',
+    lastName: data.lastName || '',
+    birthSex: data.birthSex || '',
+    examDoctor: data.examDoctor || data.doctor || '',
+    visionTherapist: data.visionTherapist || '',
+    pcTypeRequest: data.pcTypeRequest || '',
+    schedulingNotes: data.schedulingNotes || ''
   };
 }
 
@@ -96,7 +135,12 @@ function setupRecordToForm(r, extra = {}) {
     amblyopiaStrabismus: isAmb ? 'Yes' : 'No',
     ...(isAmb ? { doctorAmblyopia: true, doctorStrabismus: true } : {})
   };
-  return { ...base, ...(extra || {}) };
+  const merged = { ...base, ...(extra || {}) };
+  for (const k of ADMIN_FIELD_KEYS) {
+    merged[k] = (r[k] !== undefined && r[k] !== '') ? r[k] : (extra?.[k] || '');
+  }
+  if (!merged.examDoctor && merged.doctor) merged.examDoctor = merged.doctor;
+  return merged;
 }
 
 function initialStandardSections() {
@@ -261,6 +305,9 @@ function renderInitialForm(prefill = {}, context = {}) {
   const family = context.familySession || { patients: [{ ...prefill }], index: 0 };
   const check = (k) => boolAttr(!!prefill[k]);
   const referralRowVal = prefill._referralRow || (family.index === 0 ? context.referralRow : '') || '';
+  const initialExamDoctor = prefill.examDoctor || prefill.doctor || '';
+  const initialAdminVis = getAdminSchedulingVisibility({ ...prefill, examDoctor: initialExamDoctor });
+  const initialShowFillNameBtn = !!(String(prefill.patientName || '').trim() && !String(prefill.firstName || '').trim() && !String(prefill.lastName || '').trim());
   appEl.innerHTML = `<div class="initial-modern-shell"><div class="section-heading"><div><a class="back" id="initialBackLink">← Back</a><h1>${context.setupRow ? 'Edit Initial Contact' : 'New Initial Contact'}</h1></div></div>
   ${familyIntakeHtml(family, allowSiblings)}
   <div class="script-switcher"><span>Script:</span><button type="button" data-script-variant="standard" class="${variant === 'standard' ? 'active' : ''}">Standard Initial Contact</button><button type="button" data-script-variant="concussion" class="${variant === 'concussion' ? 'active' : ''}">Concussion / TBI</button><button type="button" data-script-variant="amblyopia" class="${variant === 'amblyopia' ? 'active' : ''}">Amblyopia</button></div>
@@ -273,12 +320,140 @@ function renderInitialForm(prefill = {}, context = {}) {
   <section class="flow-section pdf-order-block"><div class="pdf-section-title">Appointment Scheduling</div><div class="script-flow" data-script-slot="youngScheduling"></div><div class="appointment-entry"><div class="grid four"><label>Exam Type<select name="youngExamType"><option value=""></option><option${selectedAttr(prefill.youngExamType, 'Young Child')}>Young Child</option><option${selectedAttr(prefill.youngExamType, 'Low Functioning')}>Low Functioning</option></select></label><label>Date${dateTextInput('youngExamDate', prefill.youngExamDate || '')}</label><label>Time${timeTextInput('youngExamTime', prefill.youngExamTime || '')}</label><label class="check-option compact-check"><input type="checkbox" name="youngWaitingList"${check('youngWaitingList')}><span>Waiting List</span></label></div></div><div class="pdf-or">OR</div><div class="script-flow" data-script-slot="devScheduling"></div><div class="appointment-entry"><div class="grid three"><label>Doctor<select name="doctor"><option value=""></option><option${selectedAttr(prefill.doctor, 'Dr. McDermed')}>Dr. McDermed</option><option${selectedAttr(prefill.doctor, 'Dr. Chi')}>Dr. Chi</option></select></label><label>Exam Type<select name="devExamType"><option value=""></option>${['VDE', 'VIP'].map(x => `<option${selectedAttr(prefill.devExamType, x)}>${x}</option>`).join('')}</select></label><label>Exam Date${dateTextInput('devExamDate', prefill.devExamDate || '')}</label><label>Exam Time${timeTextInput('devExamTime', prefill.devExamTime || '')}</label><label>Parent Meeting Date${dateTextInput('parentMeetingDate', prefill.parentMeetingDate || '')}</label><label>Parent Meeting Time${timeTextInput('parentMeetingTime', prefill.parentMeetingTime || '')}</label><label class="check-option compact-check"><input type="checkbox" name="devWaitingList"${check('devWaitingList')}><span>Waiting List</span></label></div></div><div id="waitlistExtraFields" class="waitlist-inline-fields" hidden><div class="grid four"><label>Date Added${dateTextInput('waitlistDate', prefill.waitlistDate || todayIso())}</label><label>Doctor Preference<select name="waitlistDoctor"><option value="Either"${selectedAttr(prefill.waitlistDoctor || 'Either', 'Either')}>Either</option><option value="Dr Jenna"${selectedAttr(prefill.waitlistDoctor, 'Dr Jenna')}>Dr Jenna</option><option value="Dr Chi"${selectedAttr(prefill.waitlistDoctor, 'Dr Chi')}>Dr Chi</option></select></label><label class="span-2">Day/Time Pref<input name="waitlistDayTimePref" value="${esc(prefill.waitlistDayTimePref || '')}"></label><label class="span-4">Notes<textarea name="waitlistNotes" rows="2">${esc(prefill.waitlistNotes || '')}</textarea></label></div></div></section>
   <section class="flow-section pdf-order-block"><div class="script-flow" data-script-slot="closingBeforeCard"></div><div class="script-flow after-card-script" data-script-slot="closingAfterCard"></div></section>
   <section class="flow-section pdf-order-block"><div class="script-flow" data-script-slot="caller"></div><label class="inline-cost">VT cost per session $<input name="vtCostPerSession" value="${esc(prefill.vtCostPerSession || '')}"></label></section>
+  <section class="flow-card admin-info-card" id="administrativeInfoSection" aria-label="Administrative Information">
+    <div class="admin-info-head">
+      <div><h2>Administrative Information</h2><p class="admin-info-sub">App-only setup details for Crystal and scheduling. Not part of the official script and never included in the official PDF.</p></div>
+      <button type="button" class="btn btn-sm" id="fillAdminNameFromPatient"${initialShowFillNameBtn ? '' : ' hidden'}>Fill First &amp; Last from Patient Name</button>
+    </div>
+    <div class="grid three">
+      <label>First Name<input name="firstName" value="${esc(prefill.firstName || '')}" placeholder="For Crystal profile"></label>
+      <label>Last Name<input name="lastName" value="${esc(prefill.lastName || '')}" placeholder="For Crystal profile"></label>
+      <label>Birth Sex<select name="birthSex"><option value=""></option>${ADMIN_BIRTH_SEX_OPTIONS.map(x => `<option value="${x}"${selectedAttr(prefill.birthSex, x)}>${x}</option>`).join('')}</select></label>
+      <label id="adminExamDoctorField"${initialAdminVis.showExamDoctor ? '' : ' hidden'}>Exam Doctor<select name="examDoctor"><option value=""></option>${ADMIN_DOCTOR_OPTIONS.map(x => `<option value="${x}"${selectedAttr(initialExamDoctor, x)}>${x}</option>`).join('')}</select></label>
+      <label id="adminVisionTherapistField"${initialAdminVis.showVisionTherapist ? '' : ' hidden'}>Vision Therapist<input name="visionTherapist" value="${esc(prefill.visionTherapist || '')}" placeholder="Technical exam therapist (VIP/VDE)"></label>
+      <label id="adminPcTypeField"${initialAdminVis.showPcType ? '' : ' hidden'}>PC Type / Request<select name="pcTypeRequest"><option value=""></option>${ADMIN_PC_TYPE_OPTIONS.map(x => `<option value="${x.value}"${selectedAttr(prefill.pcTypeRequest, x.value)}>${x.label}</option>`).join('')}</select></label>
+      <label class="span-3">Scheduling Notes / Observations<textarea name="schedulingNotes" rows="3" placeholder="Optional internal observations for New Patient Setup (not printed on the official PDF)">${esc(prefill.schedulingNotes || '')}</textarea></label>
+    </div>
+    <p class="admin-info-hint" id="adminSchedulingHint"${(initialAdminVis.showExamDoctor || initialAdminVis.showVisionTherapist || initialAdminVis.showPcType) ? ' hidden' : ''}>Exam Doctor, Vision Therapist, and PC Type / Request appear automatically when an appointment is entered above.</p>
+  </section>
   <div class="sticky-form-actions"><button type="button" class="btn" id="cancelInitial">${context.setupRow ? 'Back to Setup' : 'Cancel'}</button>${context.setupRow ? `<button type="button" class="btn" id="saveSetupOnly">Save changes only (no PDF)</button><button type="submit" class="btn btn-primary">Save changes &amp; generate new PDF</button>` : `<button type="button" class="btn" id="saveIncompleteBtn">Add to Schedule Incomplete</button><button type="submit" class="btn btn-primary">Generate PDF &amp; Continue →</button>`}</div></form></div>`;
+  const formEl = document.getElementById('initialForm');
+  const nameInput = document.querySelector('#initialForm [name=patientName]');
+  const firstInput = document.querySelector('#initialForm [name=firstName]');
+  const lastInput = document.querySelector('#initialForm [name=lastName]');
+  const fillNameBtn = document.getElementById('fillAdminNameFromPatient');
+  const officialDoctorEl = document.querySelector('#initialForm [name=doctor]');
+  const examDoctorEl = document.querySelector('#initialForm [name=examDoctor]');
+  const visionTherapistEl = document.querySelector('#initialForm [name=visionTherapist]');
+  const pcTypeEl = document.querySelector('#initialForm [name=pcTypeRequest]');
+  let lastComposedName = composePatientName(prefill.firstName, prefill.lastName);
+
+  const syncSiblingTabLabel = () => {
+    if (!allowSiblings || !nameInput) return;
+    const tab = document.querySelector(`[data-family-index="${family.index}"]`);
+    if (tab) tab.textContent = nameInput.value.trim() || `Patient ${family.index + 1}`;
+  };
+  const syncFillNameBtn = () => {
+    if (!fillNameBtn || !nameInput || !firstInput || !lastInput) return;
+    fillNameBtn.hidden = !(nameInput.value.trim() && !firstInput.value.trim() && !lastInput.value.trim());
+  };
+  const syncPatientNameFromParts = () => {
+    if (!nameInput || !firstInput || !lastInput) return;
+    const composed = composePatientName(firstInput.value, lastInput.value);
+    const current = nameInput.value.trim();
+    if (!current || current === lastComposedName) {
+      nameInput.value = composed;
+      syncSiblingTabLabel();
+    }
+    lastComposedName = composed;
+    syncFillNameBtn();
+  };
+  if (firstInput) firstInput.addEventListener('input', syncPatientNameFromParts);
+  if (lastInput) lastInput.addEventListener('input', syncPatientNameFromParts);
+  if (nameInput) nameInput.addEventListener('input', () => {
+    syncSiblingTabLabel();
+    syncFillNameBtn();
+  });
+  if (fillNameBtn) fillNameBtn.onclick = () => {
+    if (!nameInput || !firstInput || !lastInput) return;
+    const split = splitNameExplicit(nameInput.value);
+    firstInput.value = split.firstName;
+    lastInput.value = split.lastName;
+    lastComposedName = composePatientName(split.firstName, split.lastName);
+    syncFillNameBtn();
+  };
+
+  const readSchedulingState = () => ({
+    youngExamType: document.querySelector('#initialForm [name=youngExamType]')?.value || '',
+    youngExamDate: document.querySelector('#initialForm [name=youngExamDate]')?.value || '',
+    youngExamTime: document.querySelector('#initialForm [name=youngExamTime]')?.value || '',
+    youngWaitingList: !!document.querySelector('#initialForm [name=youngWaitingList]')?.checked,
+    devExamType: document.querySelector('#initialForm [name=devExamType]')?.value || '',
+    devExamDate: document.querySelector('#initialForm [name=devExamDate]')?.value || '',
+    devExamTime: document.querySelector('#initialForm [name=devExamTime]')?.value || '',
+    doctor: officialDoctorEl?.value || '',
+    devWaitingList: !!document.querySelector('#initialForm [name=devWaitingList]')?.checked,
+    parentMeetingDate: document.querySelector('#initialForm [name=parentMeetingDate]')?.value || '',
+    parentMeetingTime: document.querySelector('#initialForm [name=parentMeetingTime]')?.value || '',
+    examDoctor: examDoctorEl?.value || '',
+    visionTherapist: visionTherapistEl?.value || '',
+    pcTypeRequest: pcTypeEl?.value || ''
+  });
+  const syncAdminSchedulingFields = () => {
+    const vis = getAdminSchedulingVisibility(readSchedulingState());
+    const docField = document.getElementById('adminExamDoctorField');
+    const vtField = document.getElementById('adminVisionTherapistField');
+    const pcField = document.getElementById('adminPcTypeField');
+    const hint = document.getElementById('adminSchedulingHint');
+    if (docField) docField.hidden = !vis.showExamDoctor;
+    if (vtField) vtField.hidden = !vis.showVisionTherapist;
+    if (pcField) pcField.hidden = !vis.showPcType;
+    if (hint) hint.hidden = (vis.showExamDoctor || vis.showVisionTherapist || vis.showPcType);
+  };
+  if (officialDoctorEl) officialDoctorEl.addEventListener('change', () => {
+    if (examDoctorEl) examDoctorEl.value = officialDoctorEl.value;
+    syncAdminSchedulingFields();
+  });
+  if (examDoctorEl) examDoctorEl.addEventListener('change', () => {
+    const st = readSchedulingState();
+    // Keep official VDE/VIP doctor in sync when VDE/VIP scheduling is active (avoid touching VDE/VIP PDF box for Young Child 99203).
+    if (officialDoctorEl && (st.hasDev || st.hasPc)) {
+      officialDoctorEl.value = examDoctorEl.value;
+    }
+    syncAdminSchedulingFields();
+  });
+  if (visionTherapistEl) visionTherapistEl.addEventListener('input', syncAdminSchedulingFields);
+  if (pcTypeEl) pcTypeEl.addEventListener('change', syncAdminSchedulingFields);
+  for (const sel of [
+    '[name=youngExamType]', '[name=youngExamDate]', '[name=youngExamTime]', '[name=youngWaitingList]',
+    '[name=devExamType]', '[name=devExamDate]', '[name=devExamTime]', '[name=devWaitingList]',
+    '[name=parentMeetingDate]', '[name=parentMeetingTime]'
+  ]) {
+    const el = document.querySelector(`#initialForm ${sel}`);
+    if (el) {
+      el.addEventListener('change', syncAdminSchedulingFields);
+      el.addEventListener('input', syncAdminSchedulingFields);
+    }
+  }
+  syncAdminSchedulingFields();
+
+  const ensureCoherentAdminFields = () => {
+    if (nameInput && !nameInput.value.trim() && (firstInput?.value.trim() || lastInput?.value.trim())) {
+      nameInput.value = composePatientName(firstInput?.value, lastInput?.value);
+      lastComposedName = nameInput.value;
+      syncSiblingTabLabel();
+    }
+    if (examDoctorEl && !examDoctorEl.value && officialDoctorEl?.value) {
+      examDoctorEl.value = officialDoctorEl.value;
+    }
+  };
+
   if (allowSiblings) {
-    const navigate = index => { if (index === family.index) return; saveActiveSibling(family); family.index = index; renderInitialForm(family.patients[index], { ...context, familySession: family }); };
+    const navigate = index => { if (index === family.index) return; ensureCoherentAdminFields(); saveActiveSibling(family); family.index = index; renderInitialForm(family.patients[index], { ...context, familySession: family }); };
     document.querySelectorAll('[data-family-index]').forEach(tab => { tab.onclick = () => navigate(Number(tab.dataset.familyIndex)); });
     document.getElementById('addInitialSibling').onclick = () => {
       if (family.patients.length >= 8) { showToast('Maximum of eight patients per family.', 'error'); return; }
+      ensureCoherentAdminFields();
       saveActiveSibling(family);
       const sibling = InitialFamily.makeSibling(family.patients[family.index]);
       family.patients.push(sibling);
@@ -292,11 +467,6 @@ function renderInitialForm(prefill = {}, context = {}) {
       family.index = Math.min(family.index, family.patients.length - 1);
       renderInitialForm(family.patients[family.index], { ...context, familySession: family });
     };
-    const nameInput = document.querySelector('#initialForm [name=patientName]');
-    if (nameInput) nameInput.addEventListener('input', () => {
-      const tab = document.querySelector(`[data-family-index="${family.index}"]`);
-      if (tab) tab.textContent = nameInput.value.trim() || `Patient ${family.index + 1}`;
-    });
   }
   renderScriptSections(variant);
   document.querySelectorAll('[data-script-variant]').forEach(b => { b.onclick = () => renderScriptSections(b.dataset.scriptVariant); });
@@ -319,9 +489,11 @@ function renderInitialForm(prefill = {}, context = {}) {
     if (incomplete) incomplete.textContent = 'Save family to Schedule Incomplete';
   }
   if (document.getElementById('saveIncompleteBtn')) document.getElementById('saveIncompleteBtn').onclick = async () => {
-    const form = document.getElementById('initialForm');
+    ensureCoherentAdminFields();
+    const form = formEl || document.getElementById('initialForm');
     if (!form.reportValidity()) return;
     const data = collectForm(form);
+    if (!data.examDoctor && data.doctor) data.examDoctor = data.doctor;
     try {
       normalizeDates(data, [['date', 'Date'], ['dob', 'D.O.B.'], ['youngExamDate', 'Young Child Exam Date'], ['devExamDate', 'Exam Date'], ['parentMeetingDate', 'Parent Meeting Date'], ['waitlistDate', 'Waitlist Date']]);
       normalizeTimes(data, [['youngExamTime', 'Exam Time'], ['devExamTime', 'Exam Time'], ['parentMeetingTime', 'Parent Meeting Time']]);
@@ -360,7 +532,9 @@ function renderInitialForm(prefill = {}, context = {}) {
     } catch (err) { showToast(errorMessage(err), 'error'); }
   };
   if (document.getElementById('saveSetupOnly')) document.getElementById('saveSetupOnly').onclick = async () => {
+    ensureCoherentAdminFields();
     const data = collectForm(document.getElementById('initialForm'));
+    if (!data.examDoctor && data.doctor) data.examDoctor = data.doctor;
     try {
       normalizeDates(data, [['date', 'Date'], ['dob', 'D.O.B.'], ['youngExamDate', 'Young Child Exam Date'], ['devExamDate', 'Exam Date'], ['parentMeetingDate', 'Parent Meeting Date'], ['waitlistDate', 'Waitlist Date']]);
       normalizeTimes(data, [['youngExamTime', 'Exam Time'], ['devExamTime', 'Exam Time'], ['parentMeetingTime', 'Parent Meeting Time']]);
@@ -371,7 +545,9 @@ function renderInitialForm(prefill = {}, context = {}) {
   };
   document.getElementById('initialForm').onsubmit = async e => {
     e.preventDefault();
+    ensureCoherentAdminFields();
     const data = collectForm(e.currentTarget);
+    if (!data.examDoctor && data.doctor) data.examDoctor = data.doctor;
     try {
       normalizeDates(data, [['date', 'Date'], ['dob', 'D.O.B.'], ['youngExamDate', 'Young Child Exam Date'], ['devExamDate', 'Exam Date'], ['parentMeetingDate', 'Parent Meeting Date'], ['waitlistDate', 'Waitlist Date']]);
       normalizeTimes(data, [['youngExamTime', 'Exam Time'], ['devExamTime', 'Exam Time'], ['parentMeetingTime', 'Parent Meeting Time']]);
