@@ -114,11 +114,13 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
       const ws = wb.getWorksheet('New Patient Setup') || wb.worksheets[0];
       if (!ws) throw new Error('Missing New Patient Setup worksheet.');
       const existingHeaders = new Set();
+      const headerMap = {};
       let last = 0;
       for (let c = 1; c <= ws.columnCount; c++) {
         const val = String(ws.getCell(1, c).value || '').trim();
         if (val) {
           existingHeaders.add(val);
+          headerMap[val] = c;
           last = c;
         }
       }
@@ -132,9 +134,37 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
         if (prevStyle) ws.getCell(1, last).style = JSON.parse(JSON.stringify(prevStyle));
         ws.getColumn(last).width = colDef.width;
         existingHeaders.add(colDef.label);
+        headerMap[colDef.label] = last;
         addedColumns.push(colDef.label);
       }
       if (!addedColumns.length) return { migrated: false, addedColumns: [] };
+      const addedSet = new Set(addedColumns);
+      const addedAdminFields = SETUP_FIELDS.filter((f) => SETUP_ADMIN_KEYS.includes(f.key) && addedSet.has(f.label));
+      if (addedAdminFields.length > 0 && headerMap['Patient Name'] && fs.existsSync(paths.setupFormDataPath())) {
+        const store = await WorkbookIO.withFileLock(
+          paths.setupFormDataPath(),
+          () => SetupFormStore.readSetupFormStore(paths.setupFormDataPath())
+        );
+        for (let r = 2; r <= ws.rowCount; r++) {
+          if (!hasValue(ws.getCell(r, headerMap['Patient Name']).value)) continue;
+          const rowRec = {
+            patientName: initialPlainValue(ws.getCell(r, headerMap['Patient Name']).value, false),
+            dob: headerMap['DOB'] ? initialPlainValue(ws.getCell(r, headerMap['DOB']).value, true) : '',
+            initialContactDate: headerMap['Initial Contact Date'] ? initialPlainValue(ws.getCell(r, headerMap['Initial Contact Date']).value, true) : ''
+          };
+          const formData = SetupFormStore.lookupSetupFormInStore(store, rowRec);
+          if (!formData || typeof formData !== 'object') continue;
+          for (const f of addedAdminFields) {
+            const col = headerMap[f.label];
+            if (!col || hasValue(ws.getCell(r, col).value)) continue;
+            const rawVal = f.key === 'examDoctor'
+              ? (formData.examDoctor || formData.doctor || '')
+              : (formData[f.key] || '');
+            const val = String(rawVal || '').trim();
+            if (val) ws.getCell(r, col).value = excelCellValue(val);
+          }
+        }
+      }
       await WorkbookIO.safeWriteWorkbook(filePath, wb, {
         backupFn: () => backupSetupWorkbook(),
         beforeHash,
@@ -365,19 +395,28 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
     return WorkbookIO.withFileLock(targetPath, async () => {
       const guard = WorkbookIO.normalizeGuard(guardArg, data);
       const preMigrationHash = WorkbookIO.fileSha256(targetPath);
-      const { wb, ws, headerMap, filePath, fileHash, migrated } = await loadSetupWorkbook({ forWrite: true });
-      if (migrated && guard?.expectedFileHash && preMigrationHash !== guard.expectedFileHash) {
+      if (guard?.expectedFileHash && preMigrationHash && preMigrationHash !== guard.expectedFileHash) {
         throw Object.assign(new Error('The New Patient Setup workbook was modified externally or in another session since it was loaded. Refresh and review before saving.'), { code: 'WORKBOOK_CONFLICT' });
       }
+      const { wb, ws, headerMap, filePath, fileHash, migrated, migratedColumns } = await loadSetupWorkbook({ forWrite: true });
       const effectiveExpectedHash = migrated ? '' : (guard?.expectedFileHash || '');
       const r = Number(rowNumber);
       if (!Number.isInteger(r) || r < 2 || r > ws.rowCount || !hasValue(ws.getCell(r, headerMap['Patient Name']).value)) {
         throw new Error('New Patient Setup row was not found.');
       }
       const oldRec = setupRowToRecord(ws, headerMap, r, fileHash);
+      let guardCurrentRec = oldRec;
+      if (migrated && migratedColumns && migratedColumns.size > 0) {
+        const preMigRec = { ...oldRec };
+        for (const f of SETUP_FIELDS) {
+          if (migratedColumns.has(f.label)) preMigRec[f.key] = '';
+        }
+        preMigRec._recordHash = WorkbookIO.computeRecordHash(preMigRec);
+        guardCurrentRec = preMigRec;
+      }
       WorkbookIO.assertExpectedRow({
         rowNumber: r,
-        currentRecord: oldRec,
+        currentRecord: guardCurrentRec,
         currentFileHash: fileHash,
         guard: guard ? { ...guard, expectedFileHash: effectiveExpectedHash } : null,
         entityLabel: 'New Patient Setup record'

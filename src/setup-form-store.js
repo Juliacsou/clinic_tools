@@ -90,6 +90,14 @@ function findEntryIndex(entries, sig) {
   return -1;
 }
 
+function lookupSetupFormInStore(store, rec) {
+  if (!store || !Array.isArray(store.entries) || !rec) return null;
+  const sig = setupFormSignature(rec);
+  const idx = findEntryIndex(store.entries, sig);
+  if (idx < 0) return null;
+  return store.entries[idx].formData || null;
+}
+
 async function getSetupFormEntry(filePath, rec) {
   if (!rec) return null;
   const store = await readSetupFormStore(filePath);
@@ -228,6 +236,7 @@ module.exports = {
   setupFormSignature,
   readSetupFormStore,
   writeSetupFormStore,
+  lookupSetupFormInStore,
   getSetupFormEntry,
   saveSetupFormEntry,
   assertRelinkSafe,

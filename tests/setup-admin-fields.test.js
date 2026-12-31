@@ -980,6 +980,188 @@ function createInteractiveDomStub() {
     assert.equal(vdeReopenMismatchedSidecar.examDoctor, 'Dr. McDermed');
     assert.equal(vdeReopenMismatchedSidecar.doctor, 'Dr. McDermed', 'Reopening VDE must keep official doctor aligned with Setup Exam Doctor');
 
+    // ------------------------------------------------------------------
+    // 12. Legacy VDE doctor preservation across migration triggered by another patient + intentional clear
+    // ------------------------------------------------------------------
+    const migTmp = path.join(tmp, 'legacy-doctor-mig');
+    const migDataDir = path.join(migTmp, 'data');
+    const migUserDataDir = path.join(migTmp, 'userData');
+    fs.mkdirSync(migDataDir, { recursive: true });
+    fs.mkdirSync(migUserDataDir, { recursive: true });
+    const migPaths = createClinicPaths({
+      app: { isPackaged: false, getPath: () => migUserDataDir },
+      appRoot: () => ROOT,
+      dataDir: () => migDataDir
+    });
+    const migIpc = makeMockIpc();
+    let migWriteChain = Promise.resolve();
+    const migQueueWrite = (fn) => { const n = migWriteChain.then(fn, fn); migWriteChain = n.catch(() => {}); return n; };
+    registerSetupBackend({
+      ipcMain: migIpc.ipcMain,
+      dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
+      shell: { openPath: async () => '' },
+      getMainWindow: () => null,
+      paths: migPaths,
+      queueWrite: migQueueWrite
+    });
+
+    // Build legacy 20-col workbook with a legacy VDE record (no Exam Doctor column yet)
+    const migWb = new ExcelJS.Workbook();
+    const migWs = migWb.addWorksheet('New Patient Setup');
+    const legacy20Headers = SETUP_FIELDS.slice(0, 20).map((f) => f.label);
+    migWs.addRow(legacy20Headers);
+    migWs.addRow([
+      '2026-03-10', 'Legacy VDE Doctor Kid', 10, '2016-06-15', 'Parent Legacy', '555-0190',
+      'legacy.vde@example.invalid', '4th', 'School', 'VDE', '2026-04-01', '9:00 AM',
+      '2026-04-08', '2:00 PM', '', '', '', 'Legacy VDE note', '2026-03-10', 'No'
+    ]);
+    fs.mkdirSync(path.dirname(migPaths.setupWorkbookPath()), { recursive: true });
+    await migWb.xlsx.writeFile(migPaths.setupWorkbookPath());
+
+    // Write legacy sidecar with official `doctor` ONLY (no `examDoctor` key)
+    const legacyVdeSidecarForm = {
+      date: '2026-03-10',
+      patientName: 'Legacy VDE Doctor Kid',
+      age: '10',
+      dob: '2016-06-15',
+      parentName: 'Parent Legacy',
+      phone: '555-0190',
+      email: 'legacy.vde@example.invalid',
+      grade: '4th',
+      referralSource: 'School',
+      devExamType: 'VDE',
+      devExamDate: '2026-04-01',
+      devExamTime: '09:00',
+      parentMeetingDate: '2026-04-08',
+      parentMeetingTime: '14:00',
+      doctor: 'Dr. McDermed'
+    };
+    const legacyVdeRecPre = await migIpc.invoke('setup:get', 2);
+    const migHashBefore = WorkbookIO.fileSha256(migPaths.setupWorkbookPath());
+    await migIpc.invoke('setup:save-form-data', 2, legacyVdeSidecarForm, {
+      guard: {
+        expectedFileHash: legacyVdeRecPre._fileHash,
+        expectedRecordHash: legacyVdeRecPre._recordHash,
+        expectedIdentity: legacyVdeRecPre._identity
+      }
+    });
+
+    // Helper to render openSetupDrawer against migIpc
+    async function renderMigDrawer(rowNum, overrideSidecar = undefined) {
+      let drawerOut = null;
+      const sb = {
+        ...uxSandbox,
+        window: {
+          ...uxSandbox.window,
+          clinicAPI: {
+            getSetup: (r) => migIpc.invoke('setup:get', r),
+            getSetupFormData: (r) => overrideSidecar !== undefined ? Promise.resolve(overrideSidecar) : migIpc.invoke('setup:get-form-data', r)
+          },
+          UX: {
+            ...uxSandbox.window.UX,
+            openDrawer(cfg) { drawerOut = cfg; }
+          }
+        }
+      };
+      vm.runInNewContext(uxPagesSrc, sb);
+      await sb.window.renderSetupSidePanel(rowNum);
+      return drawerOut;
+    }
+
+    // 12a. BEFORE migration: read-only does NOT mutate file; drawer & reopen both show Dr. McDermed
+    const preRec = await migIpc.invoke('setup:get', 2);
+    const preSidecar = await migIpc.invoke('setup:get-form-data', 2);
+    assert.equal(WorkbookIO.fileSha256(migPaths.setupWorkbookPath()), migHashBefore, 'Reads must not mutate legacy workbook before migration');
+    assert.equal(preRec._presentColumns.examDoctor, false);
+    assert.equal(preRec.examDoctor, '');
+    const preDrawer = await renderMigDrawer(2);
+    assert.ok(preDrawer.subtitle.includes('Dr. McDermed'), 'Pre-migration drawer subtitle must show legacy sidecar doctor');
+    assert.ok(preDrawer.tabs.find((t) => t.key === 'info').html.includes('data-copy="examDoctor"'), 'Pre-migration drawer must expose legacy sidecar doctor');
+    const preReopen = uiSandbox.setupRecordToForm(preRec, preSidecar);
+    assert.equal(preReopen.examDoctor, 'Dr. McDermed');
+    assert.equal(preReopen.doctor, 'Dr. McDermed');
+
+    // 12b. ANOTHER patient triggers migration
+    await migIpc.invoke('setup:add-from-initial', {
+      date: '2026-04-15',
+      patientName: 'Other Patient Trigger',
+      firstName: 'Other',
+      lastName: 'Trigger',
+      dob: '2018-09-20',
+      devExamType: 'VIP',
+      examDoctor: 'Dr. Chi',
+      doctor: 'Dr. Chi'
+    });
+
+    // AFTER migration: legacy row MUST retain Dr. McDermed in Excel, drawer, and reopen!
+    const postRec = await migIpc.invoke('setup:get', 2);
+    const postSidecar = await migIpc.invoke('setup:get-form-data', 2);
+    assert.equal(postRec._presentColumns.examDoctor, true, 'Migration must add Exam Doctor column');
+    assert.equal(postRec.examDoctor, 'Dr. McDermed', 'Migration triggered by another patient must preserve legacy VDE doctor from sidecar');
+    const postDrawer = await renderMigDrawer(2);
+    assert.ok(postDrawer.subtitle.includes('Dr. McDermed'), 'Post-migration drawer subtitle must preserve Dr. McDermed');
+    assert.ok(postDrawer.tabs.find((t) => t.key === 'info').html.includes('data-copy="examDoctor"'), 'Post-migration drawer must preserve Exam Doctor copy row');
+    const postReopen = uiSandbox.setupRecordToForm(postRec, postSidecar);
+    assert.equal(postReopen.examDoctor, 'Dr. McDermed', 'Post-migration reopen must preserve examDoctor');
+    assert.equal(postReopen.doctor, 'Dr. McDermed', 'Post-migration reopen must preserve official VDE doctor');
+
+    // 12c. Subsequent INTENTIONAL clearing must stay cleared and NEVER resurrect
+    await migIpc.invoke('setup:update', 2, { examDoctor: '' }, {
+      expectedFileHash: postRec._fileHash,
+      expectedRecordHash: postRec._recordHash,
+      expectedIdentity: postRec._identity
+    });
+    const clearedMigRec = await migIpc.invoke('setup:get', 2);
+    const clearedMigSidecar = await migIpc.invoke('setup:get-form-data', 2);
+    assert.equal(clearedMigRec.examDoctor, '', 'Intentionally cleared examDoctor must stay blank in Excel');
+    assert.equal(clearedMigSidecar.examDoctor, '', 'Intentionally cleared examDoctor must sync blank to sidecar');
+    assert.equal(clearedMigSidecar.doctor, '', 'Intentionally cleared examDoctor must sync blank official doctor to sidecar');
+    const clearedMigDrawer = await renderMigDrawer(2, legacyVdeSidecarForm);
+    assert.equal(clearedMigDrawer.subtitle.includes('Dr. McDermed'), false, 'Cleared examDoctor must not resurrect in drawer even with stale sidecar');
+    assert.equal(clearedMigDrawer.tabs.find((t) => t.key === 'info').html.includes('data-copy="examDoctor"'), false);
+    const clearedMigReopen = uiSandbox.setupRecordToForm(clearedMigRec, legacyVdeSidecarForm);
+    assert.equal(clearedMigReopen.examDoctor, '', 'Cleared examDoctor must not resurrect on reopen even with stale sidecar');
+    assert.equal(clearedMigReopen.doctor, '', 'Cleared official doctor must not resurrect on reopen');
+
+    // Retrying setup:add-from-initial or adding another patient must NOT resurrect cleared examDoctor
+    await migIpc.invoke('setup:add-from-initial', legacyVdeSidecarForm);
+    assert.equal((await migIpc.invoke('setup:get', 2)).examDoctor, '', 'Repeated save after migration must never resurrect cleared examDoctor');
+
+    // 12d. Direct checklist update on an unmigrated legacy workbook with pre-migration guard succeeds & preserves doctor
+    const migTmp2 = path.join(tmp, 'legacy-doctor-direct-update');
+    const migDataDir2 = path.join(migTmp2, 'data');
+    const migUserDataDir2 = path.join(migTmp2, 'userData');
+    fs.mkdirSync(migDataDir2, { recursive: true });
+    fs.mkdirSync(migUserDataDir2, { recursive: true });
+    const migPaths2 = createClinicPaths({
+      app: { isPackaged: false, getPath: () => migUserDataDir2 },
+      appRoot: () => ROOT,
+      dataDir: () => migDataDir2
+    });
+    const migIpc2 = makeMockIpc();
+    registerSetupBackend({
+      ipcMain: migIpc2.ipcMain,
+      dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
+      shell: { openPath: async () => '' },
+      getMainWindow: () => null,
+      paths: migPaths2,
+      queueWrite: migQueueWrite
+    });
+    fs.mkdirSync(path.dirname(migPaths2.setupWorkbookPath()), { recursive: true });
+    await migWb.xlsx.writeFile(migPaths2.setupWorkbookPath());
+    const directPre = await migIpc2.invoke('setup:get', 2);
+    await migIpc2.invoke('setup:save-form-data', 2, legacyVdeSidecarForm, {
+      guard: { expectedFileHash: directPre._fileHash, expectedRecordHash: directPre._recordHash, expectedIdentity: directPre._identity }
+    });
+    await migIpc2.invoke('setup:update', 2, { addPatientCrystal: 'YES' }, {
+      expectedFileHash: directPre._fileHash,
+      expectedRecordHash: directPre._recordHash,
+      expectedIdentity: directPre._identity
+    });
+    const directPost = await migIpc2.invoke('setup:get', 2);
+    assert.equal(directPost.addPatientCrystal, 'YES');
+    assert.equal(directPost.examDoctor, 'Dr. McDermed', 'Checklist save triggering migration must preserve legacy sidecar doctor without guard conflict');
+
     console.log('Stage 1 administrative fields, legacy migration, Schedule Incomplete handoff, family independence, Setup copy UI, and script/PDF preservation: PASS');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
