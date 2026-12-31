@@ -917,6 +917,69 @@ function createInteractiveDomStub() {
     assert.equal(setupConfirmCalls, 2);
     assert.ok(setupSavedPayload && setupSavedPayload.patientName === 'Clara Mendes', 'Manual Setup form must sync Patient Name on confirm before saving');
 
+    // ------------------------------------------------------------------
+    // 11. Exam Doctor <-> official doctor consistency across Young Child <-> VIP/VDE transitions and reopen/edit
+    // ------------------------------------------------------------------
+    // 11a. Live UI transition: Young Child -> VDE/VIP syncs Exam Doctor into official doctor
+    dom.resetFromPrefill({});
+    uiSandbox.renderInitialForm({}, {});
+    dom.elementsByName.get('youngExamType').value = 'Young Child';
+    dom.elementsByName.get('youngExamType').dispatch('change');
+    dom.elementsByName.get('examDoctor').value = 'Dr. Chi';
+    dom.elementsByName.get('examDoctor').dispatch('change');
+    assert.equal(dom.elementsByName.get('doctor').value, '', 'Young Child must keep official VDE/VIP doctor blank');
+    // Switch to VDE: clear Young Child and select VDE
+    dom.elementsByName.get('youngExamType').value = '';
+    dom.elementsByName.get('youngExamType').dispatch('change');
+    dom.elementsByName.get('devExamType').value = 'VDE';
+    dom.elementsByName.get('devExamType').dispatch('change');
+    assert.equal(dom.elementsByName.get('doctor').value, 'Dr. Chi', 'Switching Young Child -> VDE must propagate Exam Doctor into official doctor');
+    assert.equal(dom.elementsByName.get('examDoctor').value, 'Dr. Chi');
+
+    // 11b. Live UI transition: VIP/VDE -> Young Child keeps Exam Doctor and CLEARS official VDE/VIP doctor
+    dom.elementsByName.get('doctor').value = 'Dr. McDermed';
+    dom.elementsByName.get('doctor').dispatch('change');
+    assert.equal(dom.elementsByName.get('examDoctor').value, 'Dr. McDermed');
+    dom.elementsByName.get('devExamType').value = '';
+    dom.elementsByName.get('devExamType').dispatch('change');
+    dom.elementsByName.get('youngExamType').value = 'Young Child';
+    dom.elementsByName.get('youngExamType').dispatch('change');
+    assert.equal(dom.elementsByName.get('examDoctor').value, 'Dr. McDermed', 'Switching VDE -> Young Child must preserve Exam Doctor for Setup');
+    assert.equal(dom.elementsByName.get('doctor').value, '', 'Switching VDE -> Young Child must clear official VDE/VIP doctor so PDF box stays unchecked');
+    assert.equal(dom.elementsById.get('adminVisionTherapistField').hidden, true, 'Vision Therapist must hide again after switching back to Young Child');
+    assert.equal(dom.elementsById.get('adminPcTypeField').hidden, true, 'PC Type must hide again after switching back to Young Child');
+
+    // Verify submitting after VDE -> Young Child sends doctor === '' and examDoctor === 'Dr. McDermed'
+    dom.elementsByName.get('patientName').value = 'Toby Switched';
+    initialPdfPayload = null;
+    await dom.elementsById.get('initialForm').onsubmit({ preventDefault() {}, currentTarget: dom.elementsById.get('initialForm') });
+    assert.ok(initialPdfPayload, 'Submit should invoke generateInitialPdf');
+    assert.equal(initialPdfPayload.doctor, '', 'Submitted Young Child payload must have official VDE/VIP doctor empty');
+    assert.equal(initialPdfPayload.examDoctor, 'Dr. McDermed', 'Submitted Young Child payload must preserve Exam Doctor');
+
+    // 11c. Reopening & editing records via setupRecordToForm: Young Child vs VIP/VDE
+    const youngReopenNoSidecar = uiSandbox.setupRecordToForm(rYoung, {});
+    assert.equal(youngReopenNoSidecar.youngExamType, 'Young Child', 'Reopening Young Child without sidecar must route to youngExamType');
+    assert.equal(youngReopenNoSidecar.devExamType, '', 'Reopening Young Child without sidecar must leave devExamType blank');
+    assert.equal(youngReopenNoSidecar.examDoctor, 'Dr. Chi');
+    assert.equal(youngReopenNoSidecar.doctor, '', 'Reopening Young Child must NEVER populate official VDE/VIP doctor');
+
+    const youngReopenStaleVdeSidecar = uiSandbox.setupRecordToForm(rYoung, { devExamType: 'VDE', doctor: 'Dr. McDermed', examDoctor: 'Dr. McDermed' });
+    assert.equal(youngReopenStaleVdeSidecar.youngExamType, 'Young Child');
+    assert.equal(youngReopenStaleVdeSidecar.devExamType, '');
+    assert.equal(youngReopenStaleVdeSidecar.examDoctor, 'Dr. Chi');
+    assert.equal(youngReopenStaleVdeSidecar.doctor, '', 'Reopening Young Child with stale VDE sidecar must keep official VDE/VIP doctor empty');
+
+    const vdeReopenNoSidecar = uiSandbox.setupRecordToForm(rChild, {});
+    assert.equal(vdeReopenNoSidecar.devExamType, 'VDE');
+    assert.equal(vdeReopenNoSidecar.youngExamType, '');
+    assert.equal(vdeReopenNoSidecar.examDoctor, 'Dr. McDermed');
+    assert.equal(vdeReopenNoSidecar.doctor, 'Dr. McDermed', 'Reopening VDE without sidecar must populate official doctor consistently');
+
+    const vdeReopenMismatchedSidecar = uiSandbox.setupRecordToForm(rChild, { devExamType: 'VDE', doctor: 'Dr. Chi', examDoctor: 'Dr. Chi' });
+    assert.equal(vdeReopenMismatchedSidecar.examDoctor, 'Dr. McDermed');
+    assert.equal(vdeReopenMismatchedSidecar.doctor, 'Dr. McDermed', 'Reopening VDE must keep official doctor aligned with Setup Exam Doctor');
+
     console.log('Stage 1 administrative fields, legacy migration, Schedule Incomplete handoff, family independence, Setup copy UI, and script/PDF preservation: PASS');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

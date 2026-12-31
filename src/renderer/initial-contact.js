@@ -122,21 +122,48 @@ async function resolvePatientNameCoherence(record, options = {}) {
   return { ok: true, synced: true, check };
 }
 
+function isYoungChildExamType(v) {
+  const x = String(v || '').trim().toLowerCase();
+  return x === 'young child' || x === 'low functioning';
+}
+
 function getAdminSchedulingVisibility(state = {}) {
   const hasYoung = !!(state.youngExamType || state.youngExamDate || state.youngExamTime || state.youngWaitingList);
-  const hasDev = !!(state.devExamType || state.devExamDate || state.devExamTime || state.doctor || state.devWaitingList);
+  const hasDevFields = !!(state.devExamType || state.devExamDate || state.devExamTime || state.devWaitingList || state.parentMeetingDate || state.parentMeetingTime);
+  const hasDev = hasDevFields || (!!state.doctor && !hasYoung);
   const hasPc = !!(state.parentMeetingDate || state.parentMeetingTime || state.devExamType === 'VDE' || state.devExamType === 'VIP');
+  const isYoungOnly = hasYoung && !hasDevFields;
   return {
     hasYoung,
+    hasDevFields,
     hasDev,
     hasPc,
+    isYoungOnly,
     showExamDoctor: hasYoung || hasDev || !!String(state.examDoctor || '').trim(),
     showVisionTherapist: hasDev || !!String(state.visionTherapist || '').trim(),
     showPcType: hasPc || !!String(state.pcTypeRequest || '').trim()
   };
 }
 
+function reconcileExamDoctorState(state = {}) {
+  const vis = getAdminSchedulingVisibility(state);
+  const resolvedDoctor = String(state.examDoctor || state.doctor || '').trim();
+  if (vis.isYoungOnly) {
+    // Young Child / Low Functioning (99203): keep Exam Doctor for Setup/Crystal, NEVER populate official VDE/VIP doctor field.
+    return { examDoctor: resolvedDoctor, doctor: '' };
+  }
+  if (vis.hasDevFields) {
+    // VIP/VDE active: keep Exam Doctor and official VDE/VIP doctor strictly consistent.
+    return { examDoctor: resolvedDoctor, doctor: resolvedDoctor };
+  }
+  return {
+    examDoctor: resolvedDoctor,
+    doctor: state.doctor ? resolvedDoctor : ''
+  };
+}
+
 function setupUpdatePayloadFromForm(data) {
+  const recDoc = reconcileExamDoctorState(data);
   return {
     initialContactDate: data.date || '', patientName: data.patientName || '', age: data.age || '', dob: data.dob || '',
     parentName: data.parentName || '', phone: data.phone || '', email: data.email || '', grade: data.grade || '', referralSource: data.referralSource || '',
@@ -148,7 +175,7 @@ function setupUpdatePayloadFromForm(data) {
     firstName: data.firstName || '',
     lastName: data.lastName || '',
     birthSex: data.birthSex || '',
-    examDoctor: data.examDoctor || data.doctor || '',
+    examDoctor: recDoc.examDoctor,
     visionTherapist: data.visionTherapist || '',
     pcTypeRequest: data.pcTypeRequest || '',
     schedulingNotes: data.schedulingNotes || ''
@@ -185,22 +212,52 @@ function setupRecordHasColumn(r, key) {
 
 function setupRecordToForm(r, extra = {}) {
   const isAmb = String(r.amblyopiaStrabismus || '').toLowerCase() === 'yes';
+  const isYoung = isYoungChildExamType(r.examType);
   const base = {
     date: r.initialContactDate || '', patientName: r.patientName || '', age: r.age || '', dob: r.dob || '',
     parentName: r.parentName || '', phone: r.phone || '', email: r.email || '', grade: r.grade || '', referralSource: r.referralSource || '',
-    devExamType: r.examType || '', devExamDate: r.examDate || '', devExamTime: time12Value(r.examTime || ''),
+    youngExamType: isYoung ? (r.examType || '') : '',
+    youngExamDate: isYoung ? (r.examDate || '') : '',
+    youngExamTime: isYoung ? time12Value(r.examTime || '') : '',
+    devExamType: isYoung ? '' : (r.examType || ''),
+    devExamDate: isYoung ? '' : (r.examDate || ''),
+    devExamTime: isYoung ? '' : time12Value(r.examTime || ''),
     parentMeetingDate: r.parentMeetingDate || '', parentMeetingTime: time12Value(r.parentMeetingTime || ''),
     amblyopiaStrabismus: isAmb ? 'Yes' : 'No',
     ...(isAmb ? { doctorAmblyopia: true, doctorStrabismus: true } : {})
   };
   const merged = { ...base, ...(extra || {}) };
+  // Keep Setup Excel's examType routing authoritative when reopening edited records.
+  if (isYoung) {
+    merged.youngExamType = r.examType || '';
+    merged.youngExamDate = r.examDate || extra?.youngExamDate || '';
+    merged.youngExamTime = time12Value(r.examTime || extra?.youngExamTime || '');
+    merged.devExamType = '';
+    merged.devExamDate = '';
+    merged.devExamTime = '';
+  } else if (String(r.examType || '').trim()) {
+    merged.devExamType = r.examType || '';
+    merged.devExamDate = r.examDate || extra?.devExamDate || '';
+    merged.devExamTime = time12Value(r.examTime || extra?.devExamTime || '');
+    merged.youngExamType = '';
+    merged.youngExamDate = '';
+    merged.youngExamTime = '';
+  }
   for (const k of ADMIN_FIELD_KEYS) {
     merged[k] = setupRecordHasColumn(r, k) ? String(r[k] ?? '') : String(extra?.[k] || '');
   }
   if (setupRecordHasColumn(r, 'examDoctor')) {
-    if (!merged.examDoctor) merged.doctor = '';
-  } else if (!merged.examDoctor && merged.doctor) {
-    merged.examDoctor = merged.doctor;
+    if (!merged.examDoctor) {
+      merged.doctor = '';
+    } else {
+      const recDoc = reconcileExamDoctorState({ ...merged, doctor: '' });
+      merged.examDoctor = recDoc.examDoctor;
+      merged.doctor = recDoc.doctor;
+    }
+  } else {
+    const recDoc = reconcileExamDoctorState(merged);
+    merged.examDoctor = recDoc.examDoctor;
+    merged.doctor = recDoc.doctor;
   }
   return merged;
 }
@@ -367,8 +424,10 @@ function renderInitialForm(prefill = {}, context = {}) {
   const family = context.familySession || { patients: [{ ...prefill }], index: 0 };
   const check = (k) => boolAttr(!!prefill[k]);
   const referralRowVal = prefill._referralRow || (family.index === 0 ? context.referralRow : '') || '';
-  const initialExamDoctor = prefill.examDoctor || prefill.doctor || '';
-  const initialAdminVis = getAdminSchedulingVisibility({ ...prefill, examDoctor: initialExamDoctor });
+  const initialReconciledDoc = reconcileExamDoctorState(prefill);
+  const initialOfficialDoctor = initialReconciledDoc.doctor;
+  const initialExamDoctor = initialReconciledDoc.examDoctor;
+  const initialAdminVis = getAdminSchedulingVisibility({ ...prefill, doctor: initialOfficialDoctor, examDoctor: initialExamDoctor });
   const initialShowFillNameBtn = !!(String(prefill.patientName || '').trim() && !String(prefill.firstName || '').trim() && !String(prefill.lastName || '').trim());
   const initialNameCheck = evaluatePatientNameCoherence(prefill.patientName, prefill.firstName, prefill.lastName);
   appEl.innerHTML = `<div class="initial-modern-shell"><div class="section-heading"><div><a class="back" id="initialBackLink">← Back</a><h1>${context.setupRow ? 'Edit Initial Contact' : 'New Initial Contact'}</h1></div></div>
@@ -380,7 +439,7 @@ function renderInitialForm(prefill = {}, context = {}) {
   <section class="flow-section pdf-order-block"><div class="script-flow" data-script-slot="doctor"></div><div class="subtle-fields referral-fields"><div class="check-row"><label class="check-option"><input type="checkbox" name="doctorAmblyopia"${check('doctorAmblyopia')}><span>Amblyopia</span></label><label class="check-option"><input type="checkbox" name="doctorStrabismus"${check('doctorStrabismus')}><span>Cross Eye (Strabismus)</span></label><label class="check-option"><input type="checkbox" name="doctorConvergence"${check('doctorConvergence')}><span>Convergence Insufficiency</span></label></div><div class="question-row"><span>Do you or your child wear glasses or contacts?</span>${radioPrefill('glassesContacts', 'Yes', 'Yes', prefill.glassesContacts)}${radioPrefill('glassesContacts', 'No', 'No', prefill.glassesContacts)}</div><div class="question-row"><span>Was a new RX given?</span>${radioPrefill('newRx', 'Yes', 'Yes', prefill.newRx)}${radioPrefill('newRx', 'No', 'No', prefill.newRx)}</div><label>Notes<textarea name="doctorNotes" rows="3">${esc(prefill.doctorNotes || '')}</textarea></label></div>
   <div class="script-flow script-gap" data-script-slot="nonDoctor"></div><div class="subtle-fields referral-fields"><div class="symptom-grid">${symptomCheckboxes(prefill)}</div><div class="script-flow after-symptoms" data-script-slot="nonDoctorAfter"></div><label>Notes<textarea name="nonDoctorNotes" rows="3">${esc(prefill.nonDoctorNotes || '')}</textarea></label></div>${initialClinicalReferenceHtml()}</section>
   <section class="flow-section pdf-order-block"><div class="script-flow" data-script-slot="office"></div><div id="amblyopiaInfoSlot"></div></section>
-  <section class="flow-section pdf-order-block"><div class="pdf-section-title">Appointment Scheduling</div><div class="script-flow" data-script-slot="youngScheduling"></div><div class="appointment-entry"><div class="grid four"><label>Exam Type<select name="youngExamType"><option value=""></option><option${selectedAttr(prefill.youngExamType, 'Young Child')}>Young Child</option><option${selectedAttr(prefill.youngExamType, 'Low Functioning')}>Low Functioning</option></select></label><label>Date${dateTextInput('youngExamDate', prefill.youngExamDate || '')}</label><label>Time${timeTextInput('youngExamTime', prefill.youngExamTime || '')}</label><label class="check-option compact-check"><input type="checkbox" name="youngWaitingList"${check('youngWaitingList')}><span>Waiting List</span></label></div></div><div class="pdf-or">OR</div><div class="script-flow" data-script-slot="devScheduling"></div><div class="appointment-entry"><div class="grid three"><label>Doctor<select name="doctor"><option value=""></option><option${selectedAttr(prefill.doctor, 'Dr. McDermed')}>Dr. McDermed</option><option${selectedAttr(prefill.doctor, 'Dr. Chi')}>Dr. Chi</option></select></label><label>Exam Type<select name="devExamType"><option value=""></option>${['VDE', 'VIP'].map(x => `<option${selectedAttr(prefill.devExamType, x)}>${x}</option>`).join('')}</select></label><label>Exam Date${dateTextInput('devExamDate', prefill.devExamDate || '')}</label><label>Exam Time${timeTextInput('devExamTime', prefill.devExamTime || '')}</label><label>Parent Meeting Date${dateTextInput('parentMeetingDate', prefill.parentMeetingDate || '')}</label><label>Parent Meeting Time${timeTextInput('parentMeetingTime', prefill.parentMeetingTime || '')}</label><label class="check-option compact-check"><input type="checkbox" name="devWaitingList"${check('devWaitingList')}><span>Waiting List</span></label></div></div><div id="waitlistExtraFields" class="waitlist-inline-fields" hidden><div class="grid four"><label>Date Added${dateTextInput('waitlistDate', prefill.waitlistDate || todayIso())}</label><label>Doctor Preference<select name="waitlistDoctor"><option value="Either"${selectedAttr(prefill.waitlistDoctor || 'Either', 'Either')}>Either</option><option value="Dr Jenna"${selectedAttr(prefill.waitlistDoctor, 'Dr Jenna')}>Dr Jenna</option><option value="Dr Chi"${selectedAttr(prefill.waitlistDoctor, 'Dr Chi')}>Dr Chi</option></select></label><label class="span-2">Day/Time Pref<input name="waitlistDayTimePref" value="${esc(prefill.waitlistDayTimePref || '')}"></label><label class="span-4">Notes<textarea name="waitlistNotes" rows="2">${esc(prefill.waitlistNotes || '')}</textarea></label></div></div></section>
+  <section class="flow-section pdf-order-block"><div class="pdf-section-title">Appointment Scheduling</div><div class="script-flow" data-script-slot="youngScheduling"></div><div class="appointment-entry"><div class="grid four"><label>Exam Type<select name="youngExamType"><option value=""></option><option${selectedAttr(prefill.youngExamType, 'Young Child')}>Young Child</option><option${selectedAttr(prefill.youngExamType, 'Low Functioning')}>Low Functioning</option></select></label><label>Date${dateTextInput('youngExamDate', prefill.youngExamDate || '')}</label><label>Time${timeTextInput('youngExamTime', prefill.youngExamTime || '')}</label><label class="check-option compact-check"><input type="checkbox" name="youngWaitingList"${check('youngWaitingList')}><span>Waiting List</span></label></div></div><div class="pdf-or">OR</div><div class="script-flow" data-script-slot="devScheduling"></div><div class="appointment-entry"><div class="grid three"><label>Doctor<select name="doctor"><option value=""></option><option${selectedAttr(initialOfficialDoctor, 'Dr. McDermed')}>Dr. McDermed</option><option${selectedAttr(initialOfficialDoctor, 'Dr. Chi')}>Dr. Chi</option></select></label><label>Exam Type<select name="devExamType"><option value=""></option>${['VDE', 'VIP'].map(x => `<option${selectedAttr(prefill.devExamType, x)}>${x}</option>`).join('')}</select></label><label>Exam Date${dateTextInput('devExamDate', prefill.devExamDate || '')}</label><label>Exam Time${timeTextInput('devExamTime', prefill.devExamTime || '')}</label><label>Parent Meeting Date${dateTextInput('parentMeetingDate', prefill.parentMeetingDate || '')}</label><label>Parent Meeting Time${timeTextInput('parentMeetingTime', prefill.parentMeetingTime || '')}</label><label class="check-option compact-check"><input type="checkbox" name="devWaitingList"${check('devWaitingList')}><span>Waiting List</span></label></div></div><div id="waitlistExtraFields" class="waitlist-inline-fields" hidden><div class="grid four"><label>Date Added${dateTextInput('waitlistDate', prefill.waitlistDate || todayIso())}</label><label>Doctor Preference<select name="waitlistDoctor"><option value="Either"${selectedAttr(prefill.waitlistDoctor || 'Either', 'Either')}>Either</option><option value="Dr Jenna"${selectedAttr(prefill.waitlistDoctor, 'Dr Jenna')}>Dr Jenna</option><option value="Dr Chi"${selectedAttr(prefill.waitlistDoctor, 'Dr Chi')}>Dr Chi</option></select></label><label class="span-2">Day/Time Pref<input name="waitlistDayTimePref" value="${esc(prefill.waitlistDayTimePref || '')}"></label><label class="span-4">Notes<textarea name="waitlistNotes" rows="2">${esc(prefill.waitlistNotes || '')}</textarea></label></div></div></section>
   <section class="flow-section pdf-order-block"><div class="script-flow" data-script-slot="closingBeforeCard"></div><div class="script-flow after-card-script" data-script-slot="closingAfterCard"></div></section>
   <section class="flow-section pdf-order-block"><div class="script-flow" data-script-slot="caller"></div><label class="inline-cost">VT cost per session $<input name="vtCostPerSession" value="${esc(prefill.vtCostPerSession || '')}"></label></section>
   <section class="flow-card admin-info-card" id="administrativeInfoSection" aria-label="Administrative Information">
@@ -480,6 +539,12 @@ function renderInitialForm(prefill = {}, context = {}) {
     visionTherapist: visionTherapistEl?.value || '',
     pcTypeRequest: pcTypeEl?.value || ''
   });
+  const syncDoctorWithSchedulingMode = () => {
+    if (!officialDoctorEl || !examDoctorEl) return;
+    const reconciled = reconcileExamDoctorState(readSchedulingState());
+    officialDoctorEl.value = reconciled.doctor;
+    examDoctorEl.value = reconciled.examDoctor;
+  };
   const syncAdminSchedulingFields = () => {
     const vis = getAdminSchedulingVisibility(readSchedulingState());
     const docField = document.getElementById('adminExamDoctorField');
@@ -491,6 +556,10 @@ function renderInitialForm(prefill = {}, context = {}) {
     if (pcField) pcField.hidden = !vis.showPcType;
     if (hint) hint.hidden = (vis.showExamDoctor || vis.showVisionTherapist || vis.showPcType);
   };
+  const onSchedulingFieldChange = () => {
+    syncDoctorWithSchedulingMode();
+    syncAdminSchedulingFields();
+  };
   if (officialDoctorEl) officialDoctorEl.addEventListener('change', () => {
     if (examDoctorEl) examDoctorEl.value = officialDoctorEl.value;
     syncAdminSchedulingFields();
@@ -498,13 +567,14 @@ function renderInitialForm(prefill = {}, context = {}) {
   if (examDoctorEl) examDoctorEl.addEventListener('change', () => {
     const vis = getAdminSchedulingVisibility(readSchedulingState());
     // Keep official VDE/VIP doctor in sync when VDE/VIP scheduling is active (avoid touching VDE/VIP PDF box for Young Child 99203).
-    if (officialDoctorEl && (vis.hasDev || vis.hasPc)) {
-      officialDoctorEl.value = examDoctorEl.value;
+    if (officialDoctorEl) {
+      if (vis.isYoungOnly) officialDoctorEl.value = '';
+      else if (vis.hasDevFields || !examDoctorEl.value) officialDoctorEl.value = examDoctorEl.value;
     }
     syncAdminSchedulingFields();
   });
   if (visionTherapistEl) visionTherapistEl.addEventListener('input', syncAdminSchedulingFields);
-  if (pcTypeEl) pcTypeEl.addEventListener('change', syncAdminSchedulingFields);
+  if (pcTypeEl) pcTypeEl.addEventListener('change', onSchedulingFieldChange);
   for (const sel of [
     '[name=youngExamType]', '[name=youngExamDate]', '[name=youngExamTime]', '[name=youngWaitingList]',
     '[name=devExamType]', '[name=devExamDate]', '[name=devExamTime]', '[name=devWaitingList]',
@@ -512,12 +582,19 @@ function renderInitialForm(prefill = {}, context = {}) {
   ]) {
     const el = document.querySelector(`#initialForm ${sel}`);
     if (el) {
-      el.addEventListener('change', syncAdminSchedulingFields);
-      el.addEventListener('input', syncAdminSchedulingFields);
+      el.addEventListener('change', onSchedulingFieldChange);
+      el.addEventListener('input', onSchedulingFieldChange);
     }
   }
+  syncDoctorWithSchedulingMode();
   syncAdminSchedulingFields();
 
+  const applyReconciledDoctorToData = (data) => {
+    const recDoc = reconcileExamDoctorState(data);
+    data.examDoctor = recDoc.examDoctor;
+    data.doctor = recDoc.doctor;
+    return data;
+  };
   const ensureCoherentAdminFields = () => {
     if (nameInput && !nameInput.value.trim() && (firstInput?.value.trim() || lastInput?.value.trim())) {
       nameInput.value = composePatientName(firstInput?.value, lastInput?.value);
@@ -525,9 +602,7 @@ function renderInitialForm(prefill = {}, context = {}) {
       syncSiblingTabLabel();
       syncFillNameBtn();
     }
-    if (examDoctorEl && !examDoctorEl.value && officialDoctorEl?.value) {
-      examDoctorEl.value = officialDoctorEl.value;
-    }
+    syncDoctorWithSchedulingMode();
   };
   const confirmSingleNameCoherence = async (data) => resolvePatientNameCoherence(data, {
     onSync: (next) => {
@@ -600,8 +675,7 @@ function renderInitialForm(prefill = {}, context = {}) {
     ensureCoherentAdminFields();
     const form = formEl || document.getElementById('initialForm');
     if (!form.reportValidity()) return;
-    const data = collectForm(form);
-    if (!data.examDoctor && data.doctor) data.examDoctor = data.doctor;
+    const data = applyReconciledDoctorToData(collectForm(form));
     try {
       normalizeDates(data, [['date', 'Date'], ['dob', 'D.O.B.'], ['youngExamDate', 'Young Child Exam Date'], ['devExamDate', 'Exam Date'], ['parentMeetingDate', 'Parent Meeting Date'], ['waitlistDate', 'Waitlist Date']]);
       normalizeTimes(data, [['youngExamTime', 'Exam Time'], ['devExamTime', 'Exam Time'], ['parentMeetingTime', 'Parent Meeting Time']]);
@@ -610,7 +684,7 @@ function renderInitialForm(prefill = {}, context = {}) {
       family.patients[family.index] = data;
       family.patients = InitialFamily.syncShared(family.patients, data);
       let patients;
-      try { patients = family.patients.map(normalizeFamilyPatient); }
+      try { patients = family.patients.map(normalizeFamilyPatient).map(applyReconciledDoctorToData); }
       catch (err) { showToast(errorMessage(err), 'error'); return; }
       if (!(await confirmFamilyNameCoherence(patients))) return;
       try { InitialFamily.collectNames(patients); }
@@ -645,8 +719,7 @@ function renderInitialForm(prefill = {}, context = {}) {
   };
   if (document.getElementById('saveSetupOnly')) document.getElementById('saveSetupOnly').onclick = async () => {
     ensureCoherentAdminFields();
-    const data = collectForm(document.getElementById('initialForm'));
-    if (!data.examDoctor && data.doctor) data.examDoctor = data.doctor;
+    const data = applyReconciledDoctorToData(collectForm(document.getElementById('initialForm')));
     if (!(await confirmSingleNameCoherence(data)).ok) return;
     try {
       normalizeDates(data, [['date', 'Date'], ['dob', 'D.O.B.'], ['youngExamDate', 'Young Child Exam Date'], ['devExamDate', 'Exam Date'], ['parentMeetingDate', 'Parent Meeting Date'], ['waitlistDate', 'Waitlist Date']]);
@@ -659,8 +732,7 @@ function renderInitialForm(prefill = {}, context = {}) {
   document.getElementById('initialForm').onsubmit = async e => {
     e.preventDefault();
     ensureCoherentAdminFields();
-    const data = collectForm(e.currentTarget);
-    if (!data.examDoctor && data.doctor) data.examDoctor = data.doctor;
+    const data = applyReconciledDoctorToData(collectForm(e.currentTarget));
     try {
       normalizeDates(data, [['date', 'Date'], ['dob', 'D.O.B.'], ['youngExamDate', 'Young Child Exam Date'], ['devExamDate', 'Exam Date'], ['parentMeetingDate', 'Parent Meeting Date'], ['waitlistDate', 'Waitlist Date']]);
       normalizeTimes(data, [['youngExamTime', 'Exam Time'], ['devExamTime', 'Exam Time'], ['parentMeetingTime', 'Parent Meeting Time']]);
@@ -671,7 +743,7 @@ function renderInitialForm(prefill = {}, context = {}) {
       family.patients = InitialFamily.syncShared(family.patients, data);
       let patients;
       try {
-        patients = family.patients.map(normalizeFamilyPatient).map(familyWithoutCardData);
+        patients = family.patients.map(normalizeFamilyPatient).map(applyReconciledDoctorToData).map(familyWithoutCardData);
       } catch (err) { showToast(errorMessage(err), 'error'); return; }
       if (!(await confirmFamilyNameCoherence(patients))) return;
       try {
