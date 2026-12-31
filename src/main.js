@@ -2,6 +2,7 @@
 
 const { app, BrowserWindow, ipcMain, dialog, shell, clipboard } = require('electron');
 const path = require('path');
+const { pathToFileURL } = require('url');
 const { createClinicPaths } = require('./main/paths');
 const { registerReferralsBackend } = require('./main/referrals-backend');
 const { registerInitialBackend } = require('./main/initial-backend');
@@ -63,7 +64,12 @@ ipcMain.handle('app:choose-data-location', () => queueWrite(async () => {
   return result;
 }));
 ipcMain.handle('app:copy-text', async (_, text) => {
-  clipboard.writeText(String(text ?? ''));
+  if (text !== null && text !== undefined && typeof text !== 'string' && typeof text !== 'number') {
+    throw new Error('Invalid clipboard payload.');
+  }
+  const value = String(text ?? '');
+  if (value.length > 200000) throw new Error('Clipboard payload is too large.');
+  clipboard.writeText(value);
   return true;
 });
 
@@ -93,10 +99,20 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: true,
+      webSecurity: true
     }
   });
-  mainWindow.loadFile(path.join(__dirname, 'index.html'));
+  const indexPath = path.join(__dirname, 'index.html');
+  const allowedUrl = pathToFileURL(indexPath).href;
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    if (targetUrl !== allowedUrl) event.preventDefault();
+  });
+  mainWindow.webContents.on('will-attach-webview', (event) => {
+    event.preventDefault();
+  });
+  mainWindow.loadFile(indexPath);
 }
 
 app.whenReady().then(async () => {

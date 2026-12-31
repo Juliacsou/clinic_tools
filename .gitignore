@@ -1,0 +1,35 @@
+# Dependencies & build artifacts
+node_modules/
+dist/
+release/
+out/
+diagnostico_npm/
+
+# Clinic data, backups, locks, and local user configuration
+data/
+**/backups/
+*backup*/
+*.clinic.lock
+*.tmp
+*.bak
+data-location.json
+*-settings.json
+setup_forms.json
+
+# Logs, caches, and environment secrets
+*.log
+npm-debug.log*
+.cache/
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+
+# OS & editor metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo

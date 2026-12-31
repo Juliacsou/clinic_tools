@@ -3,7 +3,7 @@ setlocal EnableExtensions DisableDelayedExpansion
 pushd "%~dp0" || goto :error
 
 echo ==========================================================
-echo Visual Health Clinic Tools v2.27.0 - Validacao sem EXE
+echo Visual Health Clinic Tools v2.27.6 - Validacao sem EXE
 echo ==========================================================
 
 where node >nul 2>nul || (echo ERRO: Node.js nao encontrado. & goto :error)
@@ -22,14 +22,18 @@ if errorlevel 1 goto :error
 
 echo.
 echo [2/4] Instalando dependencias...
-call npm install --no-fund
+if exist "package-lock.json" (
+  call npm ci --no-fund
+) else (
+  call npm install --no-fund
+)
 if errorlevel 1 goto :error
 
 echo.
 echo [3/4] Verificando dependencias e auditoria de seguranca...
-call npm ls electron electron-builder exceljs pdf-lib > "diagnostico_npm\arvore-dependencias-v268.txt" 2>&1
+call npm ls electron electron-builder exceljs pdf-lib > "diagnostico_npm\arvore-dependencias.txt" 2>&1
 if errorlevel 1 (
-  echo ERRO: inconsistencia nas dependencias. Ver diagnostico_npm\arvore-dependencias-v268.txt.
+  echo ERRO: inconsistencia nas dependencias. Ver diagnostico_npm\arvore-dependencias.txt.
   goto :error
 )
 if not exist "scripts\audit-gate.js" (echo ERRO: scripts\audit-gate.js nao foi encontrado. & goto :error)
@@ -38,10 +42,10 @@ if errorlevel 1 (echo ERRO: auditoria nao aprovada. Consulte diagnostico_npm. & 
 
 echo.
 echo [4/4] Executando os testes completos...
-call npm run test:all > "diagnostico_npm\testes-v268.txt" 2>&1
+call npm run test:all > "diagnostico_npm\testes-validacao.txt" 2>&1
 if errorlevel 1 (
   echo ERRO: testes falharam. Resultado:
-  type "diagnostico_npm\testes-v268.txt"
+  type "diagnostico_npm\testes-validacao.txt"
   goto :error
 )
 

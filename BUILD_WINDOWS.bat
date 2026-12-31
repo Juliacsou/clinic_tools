@@ -3,7 +3,7 @@ setlocal EnableExtensions DisableDelayedExpansion
 pushd "%~dp0" || goto :error
 
 echo ==========================================================
-echo Visual Health Clinic Tools v2.27.0 - Build Portable EXE
+echo Visual Health Clinic Tools v2.27.6 - Build Portable EXE
 echo ==========================================================
 where node >nul 2>nul || (echo ERRO: Node.js nao encontrado. & goto :error)
 where npm >nul 2>nul || (echo ERRO: npm nao encontrado. & goto :error)
@@ -21,7 +21,11 @@ if errorlevel 1 goto :error
 
 echo.
 echo [2/5] Instalando dependencias...
-call npm install --no-fund
+if exist "package-lock.json" (
+  call npm ci --no-fund
+) else (
+  call npm install --no-fund
+)
 if errorlevel 1 goto :error
 
 echo.
@@ -32,10 +36,10 @@ if errorlevel 1 (echo ERRO: auditoria bloqueou o build. Consulte diagnostico_npm
 
 echo.
 echo [4/5] Testes de regressao...
-call npm run test:all > "diagnostico_npm\testes-v268.txt" 2>&1
+call npm run test:all > "diagnostico_npm\testes-build.txt" 2>&1
 if errorlevel 1 (
   echo ERRO: testes falharam. Resultado:
-  type "diagnostico_npm\testes-v268.txt"
+  type "diagnostico_npm\testes-build.txt"
   goto :error
 )
 

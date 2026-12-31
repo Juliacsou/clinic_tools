@@ -269,9 +269,15 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
     });
   }
 
+  const allowedReferralPdfSources = new Set();
+
   async function copyPdfForReferral(sourcePath, rowNumber, patientName, ordinal = 1) {
     if (!sourcePath) return '';
-    const fd = await fsp.open(sourcePath, 'r');
+    if (typeof sourcePath !== 'string' || !sourcePath.trim()) throw new Error('Invalid referral PDF path.');
+    const resolved = path.resolve(sourcePath);
+    if (path.extname(resolved).toLowerCase() !== '.pdf') throw new Error('Referral document must be a PDF file.');
+    if (!allowedReferralPdfSources.has(resolved)) throw new Error('Only PDF files chosen through the file picker can be attached.');
+    const fd = await fsp.open(resolved, 'r');
     const buf = Buffer.alloc(5);
     await fd.read(buf, 0, 5, 0);
     await fd.close();
@@ -280,7 +286,7 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
     const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 17);
     const filename = `REF${String(rowNumber - 1).padStart(5, '0')}_${sanitizeName(patientName)}_${stamp}_${ordinal}.pdf`;
     const destPath = path.join(paths.referralsDir(), filename);
-    await fsp.copyFile(sourcePath, destPath);
+    await fsp.copyFile(resolved, destPath);
     const stat = await fsp.stat(destPath);
     if (!stat || stat.size < 5) throw new Error('Referral PDF copy verification failed.');
     return filename;
@@ -302,7 +308,11 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
     const destDir = path.resolve(paths.referralsDir());
     for (const sourcePath of sources) {
       try {
+        if (typeof sourcePath !== 'string' || !sourcePath.trim()) continue;
         const resolved = path.resolve(sourcePath);
+        if (path.extname(resolved).toLowerCase() !== '.pdf') continue;
+        if (!allowedReferralPdfSources.has(resolved)) continue;
+        allowedReferralPdfSources.delete(resolved);
         if (path.dirname(resolved) === destDir) continue;
         if (!fs.existsSync(resolved)) continue;
         try {
@@ -545,7 +555,10 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
 
   ipcMain.handle('pdf:choose', async () => {
     const result = await dialog.showOpenDialog(getMainWindow(), { properties: ['openFile', 'multiSelections'], filters: [{ name: 'PDF Documents', extensions: ['pdf'] }] });
-    return result.canceled ? [] : result.filePaths.slice(0, 3);
+    if (result.canceled) return [];
+    const chosen = result.filePaths.slice(0, 3).map(p => path.resolve(p));
+    for (const p of chosen) allowedReferralPdfSources.add(p);
+    return chosen;
   });
 
   ipcMain.handle('pdf:open', async (_, rowNumber, fileIndex = 0) => {
@@ -557,8 +570,12 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
     const rec = rowToRecord(ws.getRow(r), fileHash);
     const files = parseReferralFiles(rec['Referral PDF']);
     const idx = Number(fileIndex);
-    if (!files.length || !files[idx]) throw new Error('Referral PDF file was not found for this patient.');
-    const file = path.join(paths.referralsDir(), path.basename(files[idx]));
+    if (!Number.isInteger(idx) || idx < 0 || !files.length || !files[idx]) throw new Error('Referral PDF file was not found for this patient.');
+    const referralsRoot = path.resolve(paths.referralsDir());
+    const file = path.resolve(referralsRoot, path.basename(files[idx]));
+    if (!file.startsWith(referralsRoot + path.sep) || path.extname(file).toLowerCase() !== '.pdf') {
+      throw new Error('Referral PDF path is invalid.');
+    }
     if (!fs.existsSync(file)) throw new Error('Referral PDF file was not found.');
     const result = await shell.openPath(file);
     if (result) throw new Error(result);

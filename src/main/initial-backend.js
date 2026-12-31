@@ -404,19 +404,27 @@ function registerInitialBackend({ ipcMain, dialog, shell, getMainWindow, paths, 
     await fsp.writeFile(outputPath, outBytes);
   }
 
+  const allowedInitialWorkbooks = new Set();
+
   ipcMain.handle('initial:info', async () => initialWorkbookInfo());
   ipcMain.handle('initial:choose-workbook', async () => {
     const result = await dialog.showOpenDialog(getMainWindow(), { properties: ['openFile'], filters: [{ name: 'Excel Workbooks', extensions: ['xlsx'] }] });
     if (result.canceled || !result.filePaths[0]) return null;
-    const filePath = result.filePaths[0];
+    const filePath = path.resolve(result.filePaths[0]);
+    allowedInitialWorkbooks.add(filePath);
     const analysis = await analyzeInitialWorkbook(filePath);
     return { filePath, analysis };
   });
   ipcMain.handle('initial:connect-workbook', async (_, filePath) => {
-    const analysis = await analyzeInitialWorkbook(filePath);
+    if (!filePath || typeof filePath !== 'string' || !filePath.trim()) throw new Error('Invalid workbook path.');
+    const resolved = path.resolve(filePath);
+    if (path.extname(resolved).toLowerCase() !== '.xlsx') throw new Error('Only .xlsx Excel workbooks can be connected.');
+    if (!allowedInitialWorkbooks.has(resolved)) throw new Error('Select the workbook through the file picker before connecting it.');
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) throw new Error('Selected Excel workbook was not found.');
+    const analysis = await analyzeInitialWorkbook(resolved);
     const missing = INITIAL_FIELDS.filter(f => !analysis.mapping[f.key]).map(f => f.label);
     if (missing.length) throw new Error(`This workbook cannot be connected yet. Missing columns: ${missing.join(', ')}.`);
-    await saveInitialSettings({ workbookPath: filePath, worksheet: analysis.worksheet, headerRow: analysis.headerRow, connectedAt: new Date().toISOString() });
+    await saveInitialSettings({ workbookPath: resolved, worksheet: analysis.worksheet, headerRow: analysis.headerRow, connectedAt: new Date().toISOString() });
     return initialWorkbookInfo();
   });
   ipcMain.handle('initial:use-simulation', async () => {

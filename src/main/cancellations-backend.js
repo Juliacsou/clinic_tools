@@ -368,19 +368,27 @@ function registerCancellationsBackend({ ipcMain, dialog, shell, getMainWindow, p
     });
   }
 
+  const allowedCancellationWorkbooks = new Set();
+
   ipcMain.handle('cancellations:info', async () => cancellationWorkbookInfo());
   ipcMain.handle('cancellations:choose-workbook', async () => {
     const result = await dialog.showOpenDialog(getMainWindow(), { properties: ['openFile'], filters: [{ name: 'Excel Workbooks', extensions: ['xlsx'] }] });
     if (result.canceled || !result.filePaths[0]) return null;
-    const filePath = result.filePaths[0];
+    const filePath = path.resolve(result.filePaths[0]);
+    allowedCancellationWorkbooks.add(filePath);
     return { filePath, analysis: await analyzeCancellationWorkbook(filePath) };
   });
   ipcMain.handle('cancellations:connect-workbook', async (_, filePath) => {
-    const analysis = await analyzeCancellationWorkbook(filePath);
+    if (!filePath || typeof filePath !== 'string' || !filePath.trim()) throw new Error('Invalid workbook path.');
+    const resolved = path.resolve(filePath);
+    if (path.extname(resolved).toLowerCase() !== '.xlsx') throw new Error('Only .xlsx Excel workbooks can be connected.');
+    if (!allowedCancellationWorkbooks.has(resolved)) throw new Error('Select the workbook through the file picker before connecting it.');
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) throw new Error('Selected Excel workbook was not found.');
+    const analysis = await analyzeCancellationWorkbook(resolved);
     if (!analysis.mapping.patientName || analysis.score < 14) {
       throw new Error('The selected cancellation workbook does not match the required 14-column format.');
     }
-    await saveCancellationSettings({ workbookPath: filePath, worksheet: analysis.worksheet, headerRow: analysis.headerRow, connectedAt: new Date().toISOString() });
+    await saveCancellationSettings({ workbookPath: resolved, worksheet: analysis.worksheet, headerRow: analysis.headerRow, connectedAt: new Date().toISOString() });
     return cancellationWorkbookInfo();
   });
   ipcMain.handle('cancellations:use-simulation', async () => {
