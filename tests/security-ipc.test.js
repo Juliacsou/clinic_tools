@@ -228,6 +228,23 @@ assert.ok(fastUpdateBat.includes('test:all'), 'ATUALIZAR_RAPIDO.bat must run tes
     assert.equal(openedPaths.length, 1);
     assert.ok(openedPaths[0].startsWith(path.resolve(paths.referralsDir()) + path.sep));
 
+    // 8. Distributed Referral_Follow_Up.xlsx template must contain valid headers and zero populated data rows
+    const tmplWb = new ExcelJS.Workbook();
+    await tmplWb.xlsx.readFile(path.join(ROOT, 'assets/Referral_Follow_Up.xlsx'));
+    const tmplRef = tmplWb.getWorksheet('Referrals');
+    assert.ok(tmplRef, 'Referral_Follow_Up.xlsx template must contain Referrals sheet');
+    assert.ok(tmplWb.getWorksheet('Field Guide'), 'Referral_Follow_Up.xlsx template must contain Field Guide sheet');
+    const tmplHeaders = DATA_HEADERS.map((_, i) => tmplRef.getCell(1, i + 1).value);
+    assert.deepEqual(tmplHeaders, DATA_HEADERS, 'Referral_Follow_Up.xlsx template headers must match DATA_HEADERS');
+    let populatedTemplateRows = 0;
+    for (let r = 2; r <= tmplRef.rowCount; r++) {
+      for (let c = 1; c <= tmplRef.columnCount; c++) {
+        const v = tmplRef.getCell(r, c).value;
+        if (v !== null && v !== undefined && v !== '') { populatedTemplateRows++; break; }
+      }
+    }
+    assert.equal(populatedTemplateRows, 0, 'Distributed Referral_Follow_Up.xlsx template must not contain populated rows');
+
     console.log('Electron security, CSP, global hygiene, IPC parity, and path validation: PASS');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
