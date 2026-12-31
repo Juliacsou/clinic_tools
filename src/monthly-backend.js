@@ -77,11 +77,20 @@ module.exports=function registerMonthly({ipcMain,dialog,shell,mainWindow,dataDir
   return {month,period:core.period(month),draft:drafts[month]||null,existing,inExcel};
  });
  ipcMain.handle('monthly:save',(_,raw)=>queueWrite(async()=>{
-  const d=core.sanitize(raw),db=readJson(draftPath(),{}),old=db[d.month]||{},savedAt=new Date().toISOString();
-  db[d.month]={...d,savedAt,exportedAt:old.exportedAt||null};await writeJson(draftPath(),db);return {savedAt};
+  const d=core.sanitize(raw);
+  return WorkbookIO.updateJsonAtomic(draftPath(),()=>({}),(db)=>{
+   const old=db[d.month]||{},savedAt=new Date().toISOString();
+   db[d.month]={...d,savedAt,exportedAt:old.exportedAt||null};
+   return {value:db,result:{savedAt}};
+  });
  }));
  ipcMain.handle('monthly:delete',(_,month)=>queueWrite(async()=>{
-  core.assertMonth(month);const db=readJson(draftPath(),{});if(!db[month])return {deleted:false};delete db[month];await writeJson(draftPath(),db);return {deleted:true};
+  core.assertMonth(month);
+  return WorkbookIO.updateJsonAtomic(draftPath(),()=>({}),(db)=>{
+   if(!db[month])return {skipWrite:true,result:{deleted:false}};
+   delete db[month];
+   return {value:db,result:{deleted:true}};
+  });
  }));
  ipcMain.handle('monthly:import',async(_,month,slot)=>{
   const range=core.period(month);if(!['all','doctors','therapists'].includes(slot))throw new Error('Invalid CSV field.');
@@ -128,8 +137,11 @@ module.exports=function registerMonthly({ipcMain,dialog,shell,mainWindow,dataDir
      const same=col==='M'?String(actual??'')===expected:Number(actual)===expected;
      if(!same)throw new Error('Excel verification failed for Monthly cell '+col+result.row+'. Review the backup before retrying.');
     }
-    const db=readJson(draftPath(),{}),now=new Date().toISOString();
-    db[d.month]={...d,savedAt:now,exportedAt:now,excelRow:result.row};await writeJson(draftPath(),db);
+    await WorkbookIO.updateJsonAtomic(draftPath(),()=>({}),(db)=>{
+     const now=new Date().toISOString();
+     db[d.month]={...d,savedAt:now,exportedAt:now,excelRow:result.row};
+     return {value:db};
+    });
     return {backup,row:result.row,rowAction:result.rowAction,columns:Object.keys(updates)};
    }catch(e){throw new Error('Monthly Excel update failed. Your original file was backed up. '+e.message);}
   });

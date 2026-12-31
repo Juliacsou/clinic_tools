@@ -108,14 +108,21 @@ module.exports=function registerWeekly({ipcMain,dialog,shell,mainWindow,dataDir,
   return {draft:drafts[weekEnding]||null,periods:periods(weekEnding),existing,inExcel,excelRow};
  });
  ipcMain.handle('weekly:save-draft',(_,payload)=>queueWrite(async()=>{
-  const d=sanitizeDraft(payload),store=readJson(draftFile(),{}),prev=store[d.weekEnding]||{};
-  const savedAt=new Date().toISOString();store[d.weekEnding]={...d,savedAt,exportedAt:prev.exportedAt||null,excelRow:prev.excelRow||null};
-  await atomic(draftFile(),store);return {savedAt};
+  const d=sanitizeDraft(payload);
+  return WorkbookIO.updateJsonAtomic(draftFile(),()=>({}),(store)=>{
+   const prev=store[d.weekEnding]||{};
+   const savedAt=new Date().toISOString();
+   store[d.weekEnding]={...d,savedAt,exportedAt:prev.exportedAt||null,excelRow:prev.excelRow||null};
+   return {value:store,result:{savedAt}};
+  });
  }));
  ipcMain.handle('weekly:delete-draft',(_,weekEnding)=>queueWrite(async()=>{
-  isoDate(weekEnding);const store=readJson(draftFile(),{});
-  if(!store[weekEnding])return {deleted:false};
-  delete store[weekEnding];await atomic(draftFile(),store);return {deleted:true};
+  isoDate(weekEnding);
+  return WorkbookIO.updateJsonAtomic(draftFile(),()=>({}),(store)=>{
+   if(!store[weekEnding])return {skipWrite:true,result:{deleted:false}};
+   delete store[weekEnding];
+   return {value:store,result:{deleted:true}};
+  });
  }));
  ipcMain.handle('weekly:import-csv',async(_,group,weekEnding,slotId=null)=>{
   if(!['weekly','ahead'].includes(group))throw new Error('Invalid period.');
@@ -152,7 +159,11 @@ module.exports=function registerWeekly({ipcMain,dialog,shell,mainWindow,dataDir,
    const backup=path.join(backupDir,`Weekly_before_${d.weekEnding}_${stamp}${suffix}`);await fsp.copyFile(s.workbookPath,backup);
    try{
     const result=await excel.write(s.workbookPath,d.weekEnding,updates);
-    const store=readJson(draftFile(),{}),now=new Date().toISOString();store[d.weekEnding]={...d,savedAt:now,exportedAt:now,excelRow:result.row};await atomic(draftFile(),store);
+    await WorkbookIO.updateJsonAtomic(draftFile(),()=>({}),(store)=>{
+     const now=new Date().toISOString();
+     store[d.weekEnding]={...d,savedAt:now,exportedAt:now,excelRow:result.row};
+     return {value:store};
+    });
     return {row:result.row,backup,workbookPath:s.workbookPath,columns:Object.keys(updates),rowAction:result.rowAction||'update-existing'};
    }catch(e){throw new Error('The Excel file was not updated successfully. A backup is available. '+e.message);}
   });
