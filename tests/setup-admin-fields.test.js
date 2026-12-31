@@ -1,0 +1,692 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const vm = require('node:vm');
+const zlib = require('node:zlib');
+const ExcelJS = require('exceljs');
+const { PDFDocument } = require('pdf-lib');
+
+const WorkbookSettings = require('../src/workbook-settings');
+const WorkbookIO = require('../src/workbook-io');
+const InitialFamily = require('../src/initial-family');
+const { createClinicPaths } = require('../src/main/paths');
+const { registerSetupBackend, SETUP_FIELDS } = require('../src/main/setup-backend');
+const { registerIncompleteBackend, INCOMPLETE_HEADERS } = require('../src/main/incomplete-backend');
+const { registerInitialBackend } = require('../src/main/initial-backend');
+
+const ROOT = path.resolve(__dirname, '..');
+
+function makeMockIpc() {
+  const handlers = new Map();
+  return {
+    ipcMain: { handle(channel, fn) { handlers.set(channel, fn); } },
+    async invoke(channel, ...args) {
+      const fn = handlers.get(channel);
+      if (!fn) throw new Error(`Missing IPC handler: ${channel}`);
+      return fn({}, ...args);
+    }
+  };
+}
+
+function decodePdfText(pdfPath) {
+  const bytes = fs.readFileSync(pdfPath);
+  const latin = bytes.toString('latin1');
+  let out = latin;
+  for (const m of latin.matchAll(/stream\r?\n([\s\S]*?)\r?\nendstream/g)) {
+    try {
+      const inflated = zlib.inflateSync(Buffer.from(m[1], 'latin1')).toString('latin1');
+      out += '\n' + inflated;
+      for (const hm of inflated.matchAll(/<([0-9A-Fa-f]{4,})>/g)) {
+        out += '\n' + Buffer.from(hm[1], 'hex').toString('latin1');
+      }
+    } catch {}
+  }
+  return out;
+}
+
+function createInteractiveDomStub() {
+  const elementsById = new Map();
+  const elementsByName = new Map();
+  const renderedSlots = {};
+  const tabLabels = new Map();
+
+  function makeControl(initial = {}) {
+    const listeners = {};
+    return {
+      value: initial.value ?? '',
+      checked: !!initial.checked,
+      hidden: !!initial.hidden,
+      textContent: initial.textContent ?? '',
+      innerHTML: '',
+      dataset: initial.dataset || {},
+      classList: { toggle() {} },
+      onclick: null,
+      addEventListener(type, fn) {
+        if (!listeners[type]) listeners[type] = [];
+        listeners[type].push(fn);
+      },
+      dispatch(type) {
+        for (const fn of listeners[type] || []) fn({ target: this, currentTarget: this });
+      },
+      querySelector() { return makeControl(); }
+    };
+  }
+
+  const appEl = { innerHTML: '' };
+  const controlNames = [
+    'patientName', 'firstName', 'lastName', 'birthSex', 'doctor', 'examDoctor',
+    'visionTherapist', 'pcTypeRequest', 'schedulingNotes',
+    'youngExamType', 'youngExamDate', 'youngExamTime', 'youngWaitingList',
+    'devExamType', 'devExamDate', 'devExamTime', 'devWaitingList',
+    'parentMeetingDate', 'parentMeetingTime'
+  ];
+  const elementIds = [
+    'initialForm', 'fillAdminNameFromPatient', 'adminExamDoctorField',
+    'adminVisionTherapistField', 'adminPcTypeField', 'adminSchedulingHint',
+    'waitlistExtraFields', 'initialBackLink', 'cancelInitial', 'saveIncompleteBtn',
+    'saveSetupOnly', 'addInitialSibling', 'amblyopiaInfoSlot'
+  ];
+
+  function resetFromPrefill(prefill = {}) {
+    elementsById.clear();
+    elementsByName.clear();
+    tabLabels.clear();
+    for (const id of elementIds) elementsById.set(id, makeControl());
+    for (const name of controlNames) {
+      const val = name === 'examDoctor' ? (prefill.examDoctor || prefill.doctor || '') : (prefill[name] ?? '');
+      elementsByName.set(name, makeControl({
+        value: typeof val === 'boolean' ? '' : String(val),
+        checked: typeof val === 'boolean' ? val : false
+      }));
+    }
+  }
+
+  const document = {
+    getElementById(id) {
+      if (!elementsById.has(id)) elementsById.set(id, makeControl());
+      return elementsById.get(id);
+    },
+    querySelector(sel) {
+      const slotMatch = /^\[data-script-slot="([^"]+)"\]$/.exec(sel);
+      if (slotMatch) {
+        return {
+          set innerHTML(v) { renderedSlots[slotMatch[1]] = v; },
+          get innerHTML() { return renderedSlots[slotMatch[1]] || ''; }
+        };
+      }
+      const tabMatch = /^\[data-family-index="(\d+)"\]$/.exec(sel);
+      if (tabMatch) {
+        if (!tabLabels.has(tabMatch[1])) tabLabels.set(tabMatch[1], makeControl());
+        return tabLabels.get(tabMatch[1]);
+      }
+      const nameMatch = /\[name=([^\]]+)\]/.exec(sel);
+      if (nameMatch) {
+        if (!elementsByName.has(nameMatch[1])) elementsByName.set(nameMatch[1], makeControl());
+        return elementsByName.get(nameMatch[1]);
+      }
+      return makeControl();
+    },
+    querySelectorAll() { return []; }
+  };
+
+  return { appEl, document, elementsById, elementsByName, renderedSlots, tabLabels, resetFromPrefill };
+}
+
+(async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'clinic-stage1-admin-'));
+  try {
+    const dataDir = path.join(tmp, 'data');
+    const userData = path.join(tmp, 'userData');
+    fs.mkdirSync(path.join(dataDir, 'new-patient-setup'), { recursive: true });
+    fs.mkdirSync(path.join(dataDir, 'schedule-incomplete'), { recursive: true });
+    fs.mkdirSync(path.join(dataDir, 'initial-contact', 'forms'), { recursive: true });
+    fs.mkdirSync(userData, { recursive: true });
+
+    const paths = createClinicPaths({
+      app: { isPackaged: false, getPath: () => userData },
+      appRoot: () => ROOT,
+      dataDir: () => dataDir
+    });
+    const queueWrite = (fn) => Promise.resolve().then(fn);
+    const ipc = makeMockIpc();
+    const exportDir = path.join(tmp, 'pdf-exports');
+    fs.mkdirSync(exportDir, { recursive: true });
+    let nextExportPdf = path.join(exportDir, 'default.pdf');
+
+    const ctx = {
+      ipcMain: ipc.ipcMain,
+      dialog: {
+        showOpenDialog: async () => ({ canceled: true }),
+        showSaveDialog: async () => ({ canceled: false, filePath: nextExportPdf })
+      },
+      shell: { openPath: async () => '' },
+      getMainWindow: () => null,
+      paths,
+      queueWrite
+    };
+
+    registerSetupBackend(ctx);
+    registerIncompleteBackend({ ...ctx, markMatchingReferralScheduled: async () => ({ matched: false }) });
+    registerInitialBackend(ctx);
+
+    // ------------------------------------------------------------------
+    // 1. Legacy 18-col & 20-col Setup Excel compatibility + idempotent migration
+    // ------------------------------------------------------------------
+    const allLabels = SETUP_FIELDS.map((f) => f.label);
+    const legacy18 = allLabels.slice(0, 18);
+    const legacy20 = allLabels.slice(0, 20);
+    assert.equal(WorkbookSettings.validateSetupHeaders(legacy18, allLabels).ok, true, '18-col legacy Setup workbook must validate');
+    assert.equal(WorkbookSettings.validateSetupHeaders(legacy20, allLabels).ok, true, '20-col legacy Setup workbook must validate');
+    assert.equal(WorkbookSettings.validateSetupHeaders(allLabels, allLabels).ok, true, '27-col Setup workbook must validate');
+
+    const legacyWb = new ExcelJS.Workbook();
+    const legacyWs = legacyWb.addWorksheet('New Patient Setup');
+    legacyWs.addRow(legacy20);
+    legacyWs.getCell(1, 20).font = { bold: true, color: { argb: 'FF123456' } };
+    legacyWs.addRow([
+      new Date('2026-01-10T00:00:00Z'), 'Legacy Maria Clara', 9, new Date('2016-09-01T00:00:00Z'),
+      'Legacy Parent', '555-0100', 'legacy@example.invalid', '4th', 'Dr. Legacy',
+      'VDE', new Date('2026-02-01T00:00:00Z'), '9:00 AM', new Date('2026-02-08T00:00:00Z'), '10:00 AM',
+      'YES', '', '', 'Existing note', new Date('2026-01-10T00:00:00Z'), 'No'
+    ]);
+    // Preserve an existing formula cell on the legacy sheet
+    legacyWs.getCell(2, 3).value = { formula: '5+4', result: 9 };
+    await legacyWb.xlsx.writeFile(paths.setupWorkbookPath());
+
+    const hashBeforeRead = WorkbookIO.fileSha256(paths.setupWorkbookPath());
+    const legacyList = await ipc.invoke('setup:list');
+    assert.equal(WorkbookIO.fileSha256(paths.setupWorkbookPath()), hashBeforeRead, 'Reading legacy Setup workbook must NOT modify file');
+    assert.equal(legacyList.records.length, 1);
+    const legacyRec = legacyList.records[0];
+    assert.equal(legacyRec.patientName, 'Legacy Maria Clara');
+    // Must NEVER auto-infer surname/firstName/birthSex on legacy records
+    assert.equal(legacyRec.firstName, '');
+    assert.equal(legacyRec.lastName, '');
+    assert.equal(legacyRec.birthSex, '');
+    assert.equal(legacyRec.examDoctor, '');
+    assert.equal(legacyRec.visionTherapist, '');
+    assert.equal(legacyRec.pcTypeRequest, '');
+    assert.equal(legacyRec.schedulingNotes, '');
+
+    // ------------------------------------------------------------------
+    // 2. Child VDE (In-Person PC), Adult VIP (Virtual Requested PC), Young Child 99203 (blank optional fields)
+    // ------------------------------------------------------------------
+    const childVde = {
+      date: '2026-04-10',
+      patientName: 'Lucas Synthetic',
+      firstName: 'Lucas',
+      lastName: 'Synthetic',
+      birthSex: 'Male',
+      age: '8',
+      dob: '2018-03-14',
+      parentName: 'Paula Synthetic',
+      phone: '555-0101',
+      email: 'paula.synthetic@example.invalid',
+      grade: '2nd',
+      referralSource: 'Dr. Referrer One',
+      doctor: 'Dr. McDermed',
+      examDoctor: 'Dr. McDermed',
+      visionTherapist: 'Fictional VT Alpha',
+      devExamType: 'VDE',
+      devExamDate: '2026-05-05',
+      devExamTime: '09:00',
+      parentMeetingDate: '2026-05-12',
+      parentMeetingTime: '10:30',
+      pcTypeRequest: 'In-Person',
+      schedulingNotes: 'CHILD-NOTE-MARKER: Parent needs bilingual packet in Crystal.',
+      vtCostPerSession: '190'
+    };
+    const adultVip = {
+      date: '2026-04-11',
+      patientName: 'Elena Adulto',
+      firstName: 'Elena',
+      lastName: 'Adulto',
+      birthSex: 'Female',
+      age: '34',
+      dob: '1992-07-22',
+      parentName: '',
+      phone: '555-0102',
+      email: 'elena.adulto@example.invalid',
+      grade: '',
+      referralSource: 'Self',
+      doctor: 'Dr. Chi',
+      examDoctor: 'Dr. Chi',
+      visionTherapist: 'Fictional VT Beta',
+      devExamType: 'VIP',
+      devExamDate: '2026-05-14',
+      devExamTime: '10:00',
+      parentMeetingDate: '2026-05-21',
+      parentMeetingTime: '13:00',
+      pcTypeRequest: 'Virtual Requested',
+      schedulingNotes: 'ADULT-NOTE-MARKER: Requested virtual PC, awaiting approval.',
+      vtCostPerSession: '210'
+    };
+    const youngChild = {
+      date: '2026-04-12',
+      patientName: 'Toby Toddler',
+      firstName: 'Toby',
+      lastName: 'Toddler',
+      birthSex: '',
+      age: '3',
+      dob: '2023-02-01',
+      parentName: 'Sam Toddler',
+      phone: '555-0103',
+      email: 'sam.toddler@example.invalid',
+      grade: 'Preschool',
+      referralSource: 'Pediatrician',
+      doctor: '', // official VDE/VIP doctor stays blank for 99203
+      examDoctor: 'Dr. Chi',
+      visionTherapist: '',
+      youngExamType: 'Young Child',
+      youngExamDate: '2026-05-18',
+      youngExamTime: '11:00',
+      pcTypeRequest: '',
+      schedulingNotes: ''
+    };
+
+    const childRes = await ipc.invoke('setup:add-from-initial', childVde);
+    await ipc.invoke('setup:save-form-data', childRes.rowNumber, childVde, { expectedSignature: childRes.signature, guard: { expectedFileHash: childRes.fileHash, expectedRecordHash: childRes.recordHash, expectedIdentity: childRes.identity } });
+
+    const adultRes = await ipc.invoke('setup:add-from-initial', adultVip);
+    await ipc.invoke('setup:save-form-data', adultRes.rowNumber, adultVip, { expectedSignature: adultRes.signature, guard: { expectedFileHash: adultRes.fileHash, expectedRecordHash: adultRes.recordHash, expectedIdentity: adultRes.identity } });
+
+    const youngRes = await ipc.invoke('setup:add-from-initial', youngChild);
+    await ipc.invoke('setup:save-form-data', youngRes.rowNumber, youngChild, { expectedSignature: youngRes.signature, guard: { expectedFileHash: youngRes.fileHash, expectedRecordHash: youngRes.recordHash, expectedIdentity: youngRes.identity } });
+
+    // Verify migrated workbook structure, idempotence, preserved legacy row & formula, and new rows
+    const migratedWb = new ExcelJS.Workbook();
+    await migratedWb.xlsx.readFile(paths.setupWorkbookPath());
+    const migratedWs = migratedWb.getWorksheet('New Patient Setup');
+    const migratedHeaders = [];
+    for (let c = 1; c <= migratedWs.columnCount; c++) {
+      migratedHeaders.push(String(migratedWs.getCell(1, c).value || '').trim());
+    }
+    assert.deepEqual(migratedHeaders, allLabels, 'Migrated Setup workbook must have exact 27 columns in order (idempotent)');
+    assert.deepEqual(migratedWs.getCell(1, 21).font, { bold: true, color: { argb: 'FF123456' } }, 'New header style must match existing header style');
+    assert.equal(migratedWs.getCell(2, 3).value.formula, '5+4', 'Existing formula on legacy row must be preserved');
+
+    const afterList = (await ipc.invoke('setup:list')).records;
+    assert.equal(afterList.length, 4);
+    const rLegacy = afterList.find((x) => x.patientName === 'Legacy Maria Clara');
+    const rChild = afterList.find((x) => x.patientName === 'Lucas Synthetic');
+    const rAdult = afterList.find((x) => x.patientName === 'Elena Adulto');
+    const rYoung = afterList.find((x) => x.patientName === 'Toby Toddler');
+    assert.equal(rLegacy.firstName, '');
+    assert.equal(rLegacy.lastName, '');
+    assert.equal(rChild.firstName, 'Lucas');
+    assert.equal(rChild.lastName, 'Synthetic');
+    assert.equal(rChild.birthSex, 'Male');
+    assert.equal(rChild.examDoctor, 'Dr. McDermed');
+    assert.equal(rChild.visionTherapist, 'Fictional VT Alpha');
+    assert.equal(rChild.pcTypeRequest, 'In-Person');
+    assert.equal(rChild.schedulingNotes, 'CHILD-NOTE-MARKER: Parent needs bilingual packet in Crystal.');
+    assert.equal(rAdult.age, '34');
+    assert.equal(rAdult.parentName, '');
+    assert.equal(rAdult.birthSex, 'Female');
+    assert.equal(rAdult.examDoctor, 'Dr. Chi');
+    assert.equal(rAdult.visionTherapist, 'Fictional VT Beta');
+    assert.equal(rAdult.pcTypeRequest, 'Virtual Requested');
+    assert.equal(rAdult.schedulingNotes, 'ADULT-NOTE-MARKER: Requested virtual PC, awaiting approval.');
+    assert.equal(rYoung.examType, 'Young Child');
+    assert.equal(rYoung.examDoctor, 'Dr. Chi');
+    assert.equal(rYoung.birthSex, '');
+    assert.equal(rYoung.visionTherapist, '');
+    assert.equal(rYoung.pcTypeRequest, '');
+    assert.equal(rYoung.schedulingNotes, '');
+
+    // ------------------------------------------------------------------
+    // 3. Checklist edit MUST NOT erase administrative fields or mix patients
+    // ------------------------------------------------------------------
+    const adultGuard = { expectedFileHash: rAdult._fileHash, expectedRecordHash: rAdult._recordHash, expectedIdentity: rAdult._identity };
+    await ipc.invoke('setup:update', rAdult._row, {
+      addPatientCrystal: 'YES',
+      schedulePatientCrystal: 'YES',
+      sendInitialEmail: '',
+      notes: 'Julia added profile in Crystal'
+    }, adultGuard);
+
+    const adultAfterChecklist = await ipc.invoke('setup:get', rAdult._row);
+    assert.equal(adultAfterChecklist.addPatientCrystal, 'YES');
+    assert.equal(adultAfterChecklist.notes, 'Julia added profile in Crystal');
+    assert.equal(adultAfterChecklist.firstName, 'Elena');
+    assert.equal(adultAfterChecklist.lastName, 'Adulto');
+    assert.equal(adultAfterChecklist.birthSex, 'Female');
+    assert.equal(adultAfterChecklist.examDoctor, 'Dr. Chi');
+    assert.equal(adultAfterChecklist.visionTherapist, 'Fictional VT Beta');
+    assert.equal(adultAfterChecklist.pcTypeRequest, 'Virtual Requested');
+    assert.equal(adultAfterChecklist.schedulingNotes, 'ADULT-NOTE-MARKER: Requested virtual PC, awaiting approval.');
+    const childUnchanged = await ipc.invoke('setup:get', rChild._row);
+    assert.equal(childUnchanged.schedulingNotes, 'CHILD-NOTE-MARKER: Parent needs bilingual packet in Crystal.');
+
+    // ------------------------------------------------------------------
+    // 4. Schedule Incomplete -> edit basic info -> reopen -> schedule -> Setup
+    // ------------------------------------------------------------------
+    const incWb = new ExcelJS.Workbook();
+    incWb.addWorksheet('Schedule Incomplete').addRow(INCOMPLETE_HEADERS);
+    await incWb.xlsx.writeFile(paths.defaultIncompleteWorkbookPath());
+
+    const incompleteIntake = {
+      date: '2026-04-13',
+      patientName: 'Maya Callback',
+      firstName: 'Maya',
+      lastName: 'Callback',
+      birthSex: 'Female',
+      age: '10',
+      dob: '2016-01-20',
+      parentName: 'Carlos Callback',
+      phone: '555-0104',
+      email: 'carlos.callback@example.invalid',
+      grade: '4th',
+      referralSource: 'School',
+      examDoctor: 'Dr. McDermed',
+      visionTherapist: 'Fictional VT Gamma',
+      pcTypeRequest: 'Virtual Requested',
+      schedulingNotes: 'INCOMPLETE-NOTE-MARKER: Mom prefers Tuesdays after 10am.'
+    };
+    const incAdd = await ipc.invoke('incomplete:add', incompleteIntake, 'Needs to verify work calendar');
+    const incLoaded1 = await ipc.invoke('incomplete:get', incAdd.rowNumber);
+    // Simulate editIncompletePatient preserving admin fields inside formData
+    await ipc.invoke('incomplete:update', incAdd.rowNumber, {
+      formData: { ...incLoaded1.formData, phone: '555-9999' },
+      amblyopiaStrabismus: 'No'
+    }, { expectedFileHash: incLoaded1._fileHash, expectedRecordHash: incLoaded1._recordHash, expectedIdentity: incLoaded1._identity });
+
+    const incReopened = await ipc.invoke('incomplete:get', incAdd.rowNumber);
+    assert.equal(incReopened.phone, '555-9999');
+    assert.equal(incReopened.formData.firstName, 'Maya');
+    assert.equal(incReopened.formData.lastName, 'Callback');
+    assert.equal(incReopened.formData.birthSex, 'Female');
+    assert.equal(incReopened.formData.examDoctor, 'Dr. McDermed');
+    assert.equal(incReopened.formData.visionTherapist, 'Fictional VT Gamma');
+    assert.equal(incReopened.formData.pcTypeRequest, 'Virtual Requested');
+    assert.equal(incReopened.formData.schedulingNotes, 'INCOMPLETE-NOTE-MARKER: Mom prefers Tuesdays after 10am.');
+
+    // Complete scheduling from reopened Schedule Incomplete
+    const scheduledFromInc = {
+      ...incReopened.formData,
+      doctor: 'Dr. McDermed',
+      devExamType: 'VDE',
+      devExamDate: '2026-05-26',
+      devExamTime: '10:00',
+      parentMeetingDate: '2026-06-02',
+      parentMeetingTime: '11:00'
+    };
+    const setupFromInc = await ipc.invoke('setup:add-from-initial', scheduledFromInc);
+    await ipc.invoke('setup:save-form-data', setupFromInc.rowNumber, scheduledFromInc, {
+      expectedSignature: setupFromInc.signature,
+      guard: { expectedFileHash: setupFromInc.fileHash, expectedRecordHash: setupFromInc.recordHash, expectedIdentity: setupFromInc.identity }
+    });
+    await ipc.invoke('incomplete:update', incAdd.rowNumber, { status: 'Scheduled', formData: scheduledFromInc });
+    const setupMaya = await ipc.invoke('setup:get', setupFromInc.rowNumber);
+    assert.equal(setupMaya.firstName, 'Maya');
+    assert.equal(setupMaya.lastName, 'Callback');
+    assert.equal(setupMaya.birthSex, 'Female');
+    assert.equal(setupMaya.examDoctor, 'Dr. McDermed');
+    assert.equal(setupMaya.visionTherapist, 'Fictional VT Gamma');
+    assert.equal(setupMaya.pcTypeRequest, 'Virtual Requested');
+    assert.equal(setupMaya.schedulingNotes, 'INCOMPLETE-NOTE-MARKER: Mom prefers Tuesdays after 10am.');
+
+    // ------------------------------------------------------------------
+    // 5. Family / sibling intake: distinct admin fields per member, sharedFields untouched
+    // ------------------------------------------------------------------
+    assert.deepEqual(InitialFamily.sharedFields, ['date', 'parentName', 'phone', 'email', 'referralSource'], 'Stage 1 must not alter family sharedFields');
+    const sib1 = {
+      date: '2026-04-14',
+      patientName: 'Noah Family',
+      firstName: 'Noah',
+      lastName: 'Family',
+      birthSex: 'Male',
+      age: '7',
+      dob: '2019-06-10',
+      parentName: 'Pat Family',
+      phone: '555-0105',
+      email: 'pat.family@example.invalid',
+      referralSource: 'Dr. FamilyRef',
+      devExamType: 'VDE',
+      devExamDate: '2026-06-05',
+      devExamTime: '09:00',
+      doctor: 'Dr. McDermed',
+      examDoctor: 'Dr. McDermed',
+      visionTherapist: 'Fictional VT Sib1',
+      pcTypeRequest: 'In-Person',
+      schedulingNotes: 'SIB1-NOTE: Needs extra breaks.'
+    };
+    const sib2Base = InitialFamily.makeSibling(sib1);
+    assert.equal(sib2Base.firstName, undefined, 'Sibling must not inherit firstName');
+    assert.equal(sib2Base.birthSex, undefined, 'Sibling must not inherit birthSex');
+    assert.equal(sib2Base.schedulingNotes, undefined, 'Sibling must not inherit schedulingNotes');
+    const sib2 = {
+      ...sib2Base,
+      patientName: 'Chloe Family',
+      firstName: 'Chloe',
+      lastName: 'Family',
+      birthSex: 'Female',
+      age: '4',
+      dob: '2022-04-02',
+      youngExamType: 'Young Child',
+      youngExamDate: '2026-06-05',
+      youngExamTime: '11:00',
+      examDoctor: 'Dr. Chi',
+      visionTherapist: '',
+      pcTypeRequest: '',
+      schedulingNotes: 'SIB2-NOTE: Same-day morning with brother.'
+    };
+    const syncedFamily = InitialFamily.syncShared([sib1, sib2], { ...sib1, phone: '555-7777' });
+    assert.equal(syncedFamily[0].phone, '555-7777');
+    assert.equal(syncedFamily[1].phone, '555-7777');
+    assert.equal(syncedFamily[0].firstName, 'Noah');
+    assert.equal(syncedFamily[1].firstName, 'Chloe');
+    assert.equal(syncedFamily[0].examDoctor, 'Dr. McDermed');
+    assert.equal(syncedFamily[1].examDoctor, 'Dr. Chi');
+    assert.equal(syncedFamily[0].schedulingNotes, 'SIB1-NOTE: Needs extra breaks.');
+    assert.equal(syncedFamily[1].schedulingNotes, 'SIB2-NOTE: Same-day morning with brother.');
+
+    const sib1Res = await ipc.invoke('setup:add-from-initial', syncedFamily[0]);
+    const sib2Res = await ipc.invoke('setup:add-from-initial', syncedFamily[1]);
+    const sib1Rec = await ipc.invoke('setup:get', sib1Res.rowNumber);
+    const sib2Rec = await ipc.invoke('setup:get', sib2Res.rowNumber);
+    assert.equal(sib1Rec.birthSex, 'Male');
+    assert.equal(sib2Rec.birthSex, 'Female');
+    assert.equal(sib1Rec.visionTherapist, 'Fictional VT Sib1');
+    assert.equal(sib2Rec.visionTherapist, '');
+    assert.equal(sib1Rec.pcTypeRequest, 'In-Person');
+    assert.equal(sib2Rec.pcTypeRequest, '');
+
+    // ------------------------------------------------------------------
+    // 6. Initial Contact UI behavior: name coherence, no legacy inference, conditional visibility, doctor sync, edit/reopen
+    // ------------------------------------------------------------------
+    const initialContactSrc = fs.readFileSync(path.join(ROOT, 'src', 'renderer', 'initial-contact.js'), 'utf8');
+    const dom = createInteractiveDomStub();
+    const uiSandbox = {
+      window: { clinicAPI: {}, UX: {} },
+      appEl: dom.appEl,
+      document: dom.document,
+      InitialFamily,
+      setHeader() {},
+      usDateValue: (v) => String(v || ''),
+      todayIso: () => '2026-04-10',
+      time12Value: (v) => String(v || ''),
+      normalizeExamType: (v) => String(v || ''),
+      boolAttr: (b) => (b ? ' checked' : ''),
+      selectedAttr: (a, b) => (String(a || '') === String(b || '') ? ' selected' : ''),
+      esc: (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+      dateTextInput: (name, val) => `<input type="text" name="${name}" value="${val || ''}">`,
+      timeTextInput: (name, val) => `<input type="text" name="${name}" value="${val || ''}">`
+    };
+    vm.runInNewContext(initialContactSrc, uiSandbox);
+
+    // 6a. Brand-new call: typing First Name + Last Name composes Patient Name (no double typing), and scheduling admin fields start hidden
+    dom.resetFromPrefill({});
+    uiSandbox.renderInitialForm({}, {});
+    assert.ok(dom.appEl.innerHTML.includes('<h2>Administrative Information</h2>'), 'Administrative Information heading must render');
+    assert.equal(dom.elementsById.get('adminExamDoctorField').hidden, true, 'Exam Doctor hidden before scheduling');
+    assert.equal(dom.elementsById.get('adminVisionTherapistField').hidden, true, 'Vision Therapist hidden before scheduling');
+    assert.equal(dom.elementsById.get('adminPcTypeField').hidden, true, 'PC Type / Request hidden before scheduling');
+    dom.elementsByName.get('firstName').value = 'Liam';
+    dom.elementsByName.get('firstName').dispatch('input');
+    dom.elementsByName.get('lastName').value = 'Tester';
+    dom.elementsByName.get('lastName').dispatch('input');
+    assert.equal(dom.elementsByName.get('patientName').value, 'Liam Tester', 'First + Last Name must compose Patient Name automatically');
+
+    // 6b. Young Child 99203 selected: Exam Doctor visible, Vision Therapist & PC hidden, selecting Exam Doctor does NOT touch official VDE/VIP doctor
+    dom.elementsByName.get('youngExamType').value = 'Young Child';
+    dom.elementsByName.get('youngExamType').dispatch('change');
+    assert.equal(dom.elementsById.get('adminExamDoctorField').hidden, false, 'Exam Doctor must show for Young Child scheduling');
+    assert.equal(dom.elementsById.get('adminVisionTherapistField').hidden, true, 'Vision Therapist stays hidden for Young Child');
+    assert.equal(dom.elementsById.get('adminPcTypeField').hidden, true, 'PC Type stays hidden for Young Child');
+    dom.elementsByName.get('examDoctor').value = 'Dr. Chi';
+    dom.elementsByName.get('examDoctor').dispatch('change');
+    assert.equal(dom.elementsByName.get('doctor').value, '', 'Young Child Exam Doctor must NOT populate official VDE/VIP doctor field');
+
+    // 6c. VDE selected: all 3 scheduling admin fields visible + bidirectional doctor sync without contradiction
+    dom.resetFromPrefill({});
+    uiSandbox.renderInitialForm({}, {});
+    dom.elementsByName.get('devExamType').value = 'VDE';
+    dom.elementsByName.get('devExamType').dispatch('change');
+    assert.equal(dom.elementsById.get('adminExamDoctorField').hidden, false);
+    assert.equal(dom.elementsById.get('adminVisionTherapistField').hidden, false);
+    assert.equal(dom.elementsById.get('adminPcTypeField').hidden, false);
+    dom.elementsByName.get('doctor').value = 'Dr. McDermed';
+    dom.elementsByName.get('doctor').dispatch('change');
+    assert.equal(dom.elementsByName.get('examDoctor').value, 'Dr. McDermed', 'Official doctor selection must sync to Exam Doctor');
+    dom.elementsByName.get('examDoctor').value = 'Dr. Chi';
+    dom.elementsByName.get('examDoctor').dispatch('change');
+    assert.equal(dom.elementsByName.get('doctor').value, 'Dr. Chi', 'Exam Doctor change during VDE must sync official doctor without contradiction');
+
+    // 6d. Legacy record reopen: NEVER auto-infers First/Last Name; explicit button fills on click only
+    const legacyPrefill = uiSandbox.setupRecordToForm(rLegacy, {});
+    assert.equal(legacyPrefill.firstName, '', 'Legacy setupRecordToForm must keep firstName blank');
+    assert.equal(legacyPrefill.lastName, '', 'Legacy setupRecordToForm must keep lastName blank');
+    dom.resetFromPrefill(legacyPrefill);
+    uiSandbox.renderInitialForm(legacyPrefill, { setupRow: rLegacy._row });
+    assert.equal(dom.elementsByName.get('firstName').value, '');
+    assert.equal(dom.elementsByName.get('lastName').value, '');
+    assert.equal(dom.elementsById.get('fillAdminNameFromPatient').hidden, false, 'Opt-in fill button available when Patient Name exists and First/Last are blank');
+    dom.elementsById.get('fillAdminNameFromPatient').onclick();
+    assert.equal(dom.elementsByName.get('firstName').value, 'Legacy');
+    assert.equal(dom.elementsByName.get('lastName').value, 'Maria Clara');
+
+    // 6e. Reopening a Stage 1 record from Setup preserves all 7 admin fields + update payload transports all 7 fields
+    const childExtra = await ipc.invoke('setup:get-form-data', rChild._row);
+    const childReopenForm = uiSandbox.setupRecordToForm(rChild, childExtra);
+    assert.equal(childReopenForm.firstName, 'Lucas');
+    assert.equal(childReopenForm.lastName, 'Synthetic');
+    assert.equal(childReopenForm.birthSex, 'Male');
+    assert.equal(childReopenForm.examDoctor, 'Dr. McDermed');
+    assert.equal(childReopenForm.visionTherapist, 'Fictional VT Alpha');
+    assert.equal(childReopenForm.pcTypeRequest, 'In-Person');
+    assert.equal(childReopenForm.schedulingNotes, 'CHILD-NOTE-MARKER: Parent needs bilingual packet in Crystal.');
+    const updatePayload = uiSandbox.setupUpdatePayloadFromForm({ ...childReopenForm, schedulingNotes: 'UPDATED-ADMIN-NOTE' });
+    assert.equal(updatePayload.schedulingNotes, 'UPDATED-ADMIN-NOTE');
+    assert.equal(updatePayload.firstName, 'Lucas');
+    assert.equal(updatePayload.visionTherapist, 'Fictional VT Alpha');
+
+    // ------------------------------------------------------------------
+    // 7. Setup Drawer UI: Crystal copy buttons + Scheduling Notes highlight
+    // ------------------------------------------------------------------
+    const uxPagesSrc = fs.readFileSync(path.join(ROOT, 'src', 'ux-pages.js'), 'utf8');
+    let capturedDrawer = null;
+    const uxSandbox = {
+      window: {
+        clinicAPI: {
+          getSetup: (row) => ipc.invoke('setup:get', row),
+          getSetupFormData: (row) => ipc.invoke('setup:get-form-data', row)
+        },
+        UX: {
+          $: () => null,
+          $$: () => [],
+          ico: () => '',
+          chip: (label, kind) => `<span class="chip chip-${kind}">${label}</span>`,
+          baseName: (p) => path.basename(String(p || '')),
+          openDrawer(cfg) { capturedDrawer = cfg; },
+          closeDrawer() {},
+          switchTab() {},
+          markClean() {},
+          renderList() {},
+          loading() {},
+          fatal() {},
+          showToast() {},
+          copyToClipboard() {},
+          setHeader() {},
+          rowGuard: (rec) => ({ expectedFileHash: rec._fileHash, expectedRecordHash: rec._recordHash, expectedIdentity: rec._identity })
+        }
+      },
+      appEl: { innerHTML: '' },
+      esc: (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+      fmtDate: (v) => String(v || ''),
+      time12Value: (v) => String(v || ''),
+      setupAppointmentPhrase: () => '',
+      errorMessage: (e) => String(e?.message || e)
+    };
+    vm.runInNewContext(uxPagesSrc, uxSandbox);
+
+    await uxSandbox.window.renderSetupSidePanel(rAdult._row);
+    assert.ok(capturedDrawer, 'Setup drawer should open for Adult VIP patient');
+    const adultChecklistTab = capturedDrawer.tabs.find((t) => t.key === 'checklist').html;
+    const adultInfoTab = capturedDrawer.tabs.find((t) => t.key === 'info').html;
+    assert.ok(adultChecklistTab.includes('setup-scheduling-notes'), 'Non-empty Scheduling Notes must be highlighted in Checklist tab');
+    assert.ok(adultChecklistTab.includes('ADULT-NOTE-MARKER: Requested virtual PC, awaiting approval.'));
+    assert.ok(adultInfoTab.includes('setup-scheduling-notes'), 'Non-empty Scheduling Notes must be highlighted in Copy details tab');
+    assert.ok(adultInfoTab.includes('Virtual Requested · Pending Approval'), 'Virtual PC request must clearly state pending approval (not approved)');
+    for (const copyKey of ['firstName', 'lastName', 'patientName', 'dob', 'birthSex', 'phone', 'email', 'examDoctor', 'visionTherapist', 'pcTypeRequest', 'schedulingNotes']) {
+      assert.ok(adultInfoTab.includes(`data-copy="${copyKey}"`), `Setup Copy details must include individual copy button for ${copyKey}`);
+    }
+
+    // Patient with empty Scheduling Notes must NOT show highlight block
+    capturedDrawer = null;
+    await uxSandbox.window.renderSetupSidePanel(rYoung._row);
+    assert.equal(capturedDrawer.tabs.find((t) => t.key === 'checklist').html.includes('setup-scheduling-notes'), false, 'Empty Scheduling Notes must not show highlight block');
+    assert.ok(capturedDrawer.tabs.find((t) => t.key === 'info').html.includes('data-copy="examDoctor"'));
+
+    // ------------------------------------------------------------------
+    // 8. Official PDF & Official Script MUST remain untouched; NO admin-only fields in PDF
+    // ------------------------------------------------------------------
+    const officialPdfHash = crypto.createHash('sha256')
+      .update(fs.readFileSync(path.join(ROOT, 'assets', 'Initial_Contact_Form_2026.pdf')))
+      .digest('hex');
+    assert.equal(officialPdfHash, 'df7d1e0805eb1c37b9ccc636a5b7fc955b8ffcd61c3d1835a1f631212c08864e', 'Official PDF asset must remain bit-for-bit identical');
+
+    const officialScripts = {
+      standard: uiSandbox.initialScriptSections('standard'),
+      concussion: uiSandbox.initialScriptSections('concussion'),
+      amblyopia: uiSandbox.initialScriptSections('amblyopia')
+    };
+    assert.equal(
+      crypto.createHash('sha256').update(JSON.stringify(officialScripts)).digest('hex'),
+      'fceebed841c92e1aa8b72e7bb32293b084a4e97bf8932c40d7cb36d2999c3378',
+      'Official script must remain bit-for-bit identical in all 3 variants'
+    );
+
+    nextExportPdf = path.join(exportDir, 'adult-vip-export.pdf');
+    await ipc.invoke('initial:generate-pdf', adultVip);
+    const adultPdfDoc = await PDFDocument.load(fs.readFileSync(nextExportPdf));
+    assert.equal(adultPdfDoc.getPageCount(), 3);
+    const adultPdfText = decodePdfText(nextExportPdf);
+    assert.ok(adultPdfText.includes('Elena Adulto'), 'Official Patient Name must be written to PDF');
+    assert.ok(adultPdfText.includes('elena.adulto@example.invalid'), 'Official Email must be written to PDF');
+    assert.ok(adultPdfText.includes('VIP'), 'Official Exam Type must be written to PDF');
+    assert.ok(adultPdfText.includes('210'), 'Official VT cost must be written to PDF');
+    for (const adminOnlyMarker of ['Fictional VT Beta', 'Virtual Requested', 'ADULT-NOTE-MARKER', 'Administrative Information']) {
+      assert.equal(adultPdfText.includes(adminOnlyMarker), false, `Admin-only value must NOT appear in official PDF: ${adminOnlyMarker}`);
+    }
+
+    // Also verify Young Child PDF does NOT contain examDoctor marker or admin fields
+    nextExportPdf = path.join(exportDir, 'young-child-export.pdf');
+    await ipc.invoke('initial:generate-pdf', youngChild);
+    const youngPdfText = decodePdfText(nextExportPdf);
+    assert.ok(youngPdfText.includes('Toby Toddler'));
+    assert.ok(youngPdfText.includes('Young Child'));
+    assert.equal(youngPdfText.includes('Administrative Information'), false);
+
+    console.log('Stage 1 administrative fields, legacy migration, Schedule Incomplete handoff, family independence, Setup copy UI, and script/PDF preservation: PASS');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+})().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});

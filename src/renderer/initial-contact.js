@@ -415,9 +415,9 @@ function renderInitialForm(prefill = {}, context = {}) {
     syncAdminSchedulingFields();
   });
   if (examDoctorEl) examDoctorEl.addEventListener('change', () => {
-    const st = readSchedulingState();
+    const vis = getAdminSchedulingVisibility(readSchedulingState());
     // Keep official VDE/VIP doctor in sync when VDE/VIP scheduling is active (avoid touching VDE/VIP PDF box for Young Child 99203).
-    if (officialDoctorEl && (st.hasDev || st.hasPc)) {
+    if (officialDoctorEl && (vis.hasDev || vis.hasPc)) {
       officialDoctorEl.value = examDoctorEl.value;
     }
     syncAdminSchedulingFields();
