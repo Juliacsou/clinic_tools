@@ -47,11 +47,10 @@ assert.equal(flow.cancellationState(returnedToFollowup), 'Follow-up');
 
 // 2. Static source code checks
 console.log('Testing source code wiring...');
-const mainSrc = fs.readFileSync(path.join(__dirname, '../src/main.js'), 'utf8');
+const mainSrc = fs.readFileSync(path.join(__dirname, '../src/main/cancellations-backend.js'), 'utf8');
 const ux2Src = fs.readFileSync(path.join(__dirname, '../src/ux-pages2.js'), 'utf8');
-const rendererSrc = fs.readFileSync(path.join(__dirname, '../src/renderer.js'), 'utf8');
 
-// main.js checks
+// cancellations-backend.js checks
 assert.ok(mainSrc.includes("merged.followUpStatus = 'Rescheduled'"));
 assert.ok(mainSrc.includes("merged.followUpStatus = 'Will Not Reschedule'"));
 assert.ok(mainSrc.includes("merged.followUpStatus = 'Follow-up'"));

@@ -68,8 +68,8 @@ module.exports=function registerWeekly({ipcMain,dialog,shell,mainWindow,dataDir,
  const folder=()=>{const dir=path.join(dataDir(),'weekly-reports');excel.setCacheDir?.(dir);return dir;};
  const settingFile=()=>path.join(folder(),'settings.json');
  const draftFile=()=>path.join(folder(),'drafts.json');
- function readJson(p,otherwise){try{return JSON.parse(fs.readFileSync(p,'utf8'))}catch(e){if(e.code==='ENOENT')return otherwise;throw e}}
- async function atomic(p,v){await fsp.mkdir(path.dirname(p),{recursive:true});const tmp=p+'.tmp-'+process.pid+'-'+Date.now();await fsp.writeFile(tmp,JSON.stringify(v,null,2),'utf8');await fsp.rename(tmp,p)}
+ const readJson=(p,otherwise)=>WorkbookIO.readJsonStrictSync(p,otherwise);
+ const atomic=(p,v)=>WorkbookIO.writeJsonAtomic(p,v);
  const setting=()=>readJson(settingFile(),{});
  async function info(){const s=setting();if(!s.workbookPath)return {connected:false};if(!fs.existsSync(s.workbookPath))return {connected:false,missingWorkbook:true,workbookPath:s.workbookPath};
   try{const book=await excel.inspect(s.workbookPath);return {connected:true,workbookPath:s.workbookPath,lastWeek:book.latestDate,format:path.extname(s.workbookPath).toLowerCase(),weeks:book.weeks.length}}

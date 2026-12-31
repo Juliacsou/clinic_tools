@@ -24,14 +24,21 @@ assert.equal(flow.cancellationState({rescheduled:'YES',followUpStatus:'Needs Fol
 assert.equal(flow.cancellationState({closureReason:'Will Not Reschedule'}),'Will Not Reschedule');
 assert.equal(flow.cancellationState({attempt1At:'2026-10-23T10:00',followUpStatus:'Awaiting 2nd Contact'}),'Follow-up');
 // Static integration checks: required UI actions and migrations must be present in the packaged source.
-const main=fs.readFileSync(path.join(__dirname,'../src/main.js'),'utf8');
-const ui=fs.readFileSync(path.join(__dirname,'../src/renderer.js'),'utf8');
-const preload=fs.readFileSync(path.join(__dirname,'../src/preload.js'),'utf8');
+const readSrc=(rel)=>fs.readFileSync(path.join(__dirname,'../src',rel),'utf8');
+const main=[
+  readSrc('main.js'),
+  readSrc('main/referrals-backend.js'),
+  readSrc('main/cancellations-backend.js'),
+  readSrc('main/setup-backend.js'),
+  readSrc('main/incomplete-backend.js')
+].join('\n');
+const ui=[readSrc('renderer/forms-helpers.js'),readSrc('renderer/initial-contact.js')].join('\n');
+const preload=readSrc('preload.js');
 for(const key of ['migrateCancellationWorkbook','migrateSetupWorkbook','backupCancellationWorkbook(filePath)','backupSetupWorkbook()','attempt1At','attempt2At','attempt3At','scheduledOn','addCancellationAttempt'])assert.ok(main.includes(key),key);
 for(const key of ['incompleteFollowupScript','editIncompletePatient','Follow-up Call Script','cancellationAttemptScript','Scheduled On'])assert.ok(ui.includes(key),key);
 assert.ok(preload.includes('addCancellationContact'));
-const ux1=fs.readFileSync(path.join(__dirname,'../src/ux-pages.js'),'utf8');
-const ux2=fs.readFileSync(path.join(__dirname,'../src/ux-pages2.js'),'utf8');
+const ux1=readSrc('ux-pages.js');
+const ux2=readSrc('ux-pages2.js');
 assert.ok(ux1.includes("label: 'Scheduled On'"));
 assert.ok(ux1.includes("label: 'No Answer'"));
 assert.ok(ux1.includes('Return to Follow-up'));

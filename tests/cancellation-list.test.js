@@ -38,5 +38,5 @@ assert.ok(!list.includes('eventType'));
 assert.ok(!list.includes('CANCELLATION_STATUSES'));
 assert.ok(list.includes("test: (r, value) => CancellationList.displayStatus(r) === value"));
 // Confirm the data-entry form still retains event type and previous migration wiring.
-assert.ok(fs.readFileSync(path.join(__dirname, '../src/renderer.js'),'utf8').includes('name="eventType"'));
+assert.ok(fs.readFileSync(path.join(__dirname, '../src/renderer/forms-helpers.js'),'utf8').includes('name="eventType"'));
 console.log('Exam Cancelations v2.24.1 table (statuses, dots, recency, filters): PASS');

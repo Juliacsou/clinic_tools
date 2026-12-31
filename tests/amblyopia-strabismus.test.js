@@ -8,21 +8,27 @@ const os = require('node:os');
 const ExcelJS = require('exceljs');
 
 // 1. Static code integration checks
-const mainContent = fs.readFileSync(path.join(__dirname, '../src/main.js'), 'utf8');
-const rendererContent = fs.readFileSync(path.join(__dirname, '../src/renderer.js'), 'utf8');
-const uxPagesContent = fs.readFileSync(path.join(__dirname, '../src/ux-pages.js'), 'utf8');
+const readSrc = (rel) => fs.readFileSync(path.join(__dirname, '../src', rel), 'utf8');
+const mainContent = [
+  readSrc('main/excel-helpers.js'),
+  readSrc('main/referrals-backend.js'),
+  readSrc('main/setup-backend.js'),
+  readSrc('main/incomplete-backend.js')
+].join('\n');
+const rendererContent = readSrc('renderer/forms-helpers.js');
+const uxPagesContent = readSrc('ux-pages.js');
 
-// main.js checks
-assert.ok(mainContent.includes("'Amblyopia/Strabismus'"), 'main.js must define Amblyopia/Strabismus in headers');
-assert.ok(mainContent.includes('function isAmblyopiaStrabismus('), 'main.js must define isAmblyopiaStrabismus helper');
-assert.ok(mainContent.includes('INCOMPLETE_AMBLYOPIA_HEADER'), 'main.js must define INCOMPLETE_AMBLYOPIA_HEADER');
-assert.ok(mainContent.includes('ensureIncompleteAmblyopiaColumn'), 'main.js must migrate incomplete workbook for Amb/Strab');
-assert.ok(mainContent.includes("{ key:'amblyopiaStrabismus', label:'Amblyopia/Strabismus' }"), 'main.js SETUP_FIELDS must include amblyopiaStrabismus');
+// main backend checks
+assert.ok(mainContent.includes("'Amblyopia/Strabismus'"), 'backend must define Amblyopia/Strabismus in headers');
+assert.ok(mainContent.includes('function isAmblyopiaStrabismus('), 'excel-helpers must define isAmblyopiaStrabismus helper');
+assert.ok(mainContent.includes('INCOMPLETE_AMBLYOPIA_HEADER'), 'incomplete-backend must define INCOMPLETE_AMBLYOPIA_HEADER');
+assert.ok(mainContent.includes('ensureIncompleteAmblyopiaColumn'), 'incomplete-backend must migrate incomplete workbook for Amb/Strab');
+assert.ok(mainContent.includes("{ key: 'amblyopiaStrabismus', label: 'Amblyopia/Strabismus' }"), 'setup-backend SETUP_FIELDS must include amblyopiaStrabismus');
 
-// renderer.js checks (active referral form & setup/incomplete forms)
-assert.ok(rendererContent.includes('name="Amblyopia/Strabismus"'), 'renderer.js must render Amb/Strab checkbox in referral form');
-assert.ok(rendererContent.includes('name="amblyopiaStrabismus"'), 'renderer.js must render Amb/Strab field in setup/incomplete forms');
-assert.ok(rendererContent.includes('Amb/Strab'), 'renderer.js must render Amb/Strab label');
+// renderer checks (active referral form & setup/incomplete forms)
+assert.ok(rendererContent.includes('name="Amblyopia/Strabismus"'), 'forms-helpers must render Amb/Strab checkbox in referral form');
+assert.ok(rendererContent.includes('name="amblyopiaStrabismus"'), 'forms-helpers must render Amb/Strab field in setup/incomplete forms');
+assert.ok(rendererContent.includes('Amb/Strab'), 'forms-helpers must render Amb/Strab label');
 
 // ux-pages.js checks (active list badge & referral drawer prefill)
 assert.ok(uxPagesContent.includes('isAmbPill'), 'ux-pages.js must define isAmbPill helper');
@@ -33,12 +39,7 @@ assert.ok(uxPagesContent.includes("['amblyopiaStrabismus', 'Amblyopia / Strabism
 assert.ok(uxPagesContent.includes("['Amblyopia / Strabismus', T(r.amblyopiaStrabismus || 'No')]"), 'ux-pages.js must show Amblyopia/Strabismus in incomplete drawer');
 
 // 2. Functional tests for isAmblyopiaStrabismus logic
-function extractIsAmblyopiaStrabismus() {
-  const match = mainContent.match(/function isAmblyopiaStrabismus\(formData\)\s*\{([\s\S]*?)\}/);
-  assert.ok(match, 'Could not find isAmblyopiaStrabismus in main.js');
-  return new Function('formData', match[1]);
-}
-const testIsAmb = extractIsAmblyopiaStrabismus();
+const { isAmblyopiaStrabismus: testIsAmb } = require('../src/main/excel-helpers');
 
 assert.equal(testIsAmb({ doctorAmblyopia: true }), 'Yes');
 assert.equal(testIsAmb({ doctorStrabismus: true }), 'Yes');

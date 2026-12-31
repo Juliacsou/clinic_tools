@@ -1,8 +1,8 @@
 'use strict';
 const fs=require('fs'),fsp=fs.promises,path=require('path'),crypto=require('crypto');
 const core=require('./monthly-core'),weekly=require('./weekly-core'),excel=require('./monthly-excel'),WorkbookIO=require('./workbook-io');
-const readJson=(file,fallback)=>{try{return JSON.parse(fs.readFileSync(file,'utf8'));}catch(e){if(e.code==='ENOENT')return fallback;throw e;}};
-async function writeJson(file,record){await fsp.mkdir(path.dirname(file),{recursive:true});const tmp=file+'.tmp-'+process.pid+'-'+Date.now();await fsp.writeFile(tmp,JSON.stringify(record,null,2),'utf8');await fsp.rename(tmp,file);}
+const readJson=(file,fallback)=>WorkbookIO.readJsonStrictSync(file,fallback);
+const writeJson=(file,record)=>WorkbookIO.writeJsonAtomic(file,record);
 function combine(drafts={},months=[]){
  const groups=new Map();
  for(const row of months){if(!groups.has(row.month))groups.set(row.month,[]);groups.get(row.month).push(row.row||null);}

@@ -191,8 +191,12 @@ const { manager } = require('../src/data-directory');
     assert.equal(revertedInfo.workbookPath, weeklyBook);
     assert.equal(revertedInfo.sharedWithWeekly, true);
 
-    // 5. Static wiring checks across main.js, preload.js, and ux-pages.js for all 9 Excel connections
-    const mainSrc = fs.readFileSync(path.join(__dirname, '../src/main.js'), 'utf8');
+    // 5. Static wiring checks across main backends, preload.js, and ux-pages.js for all 9 Excel connections
+    const mainDir = path.join(__dirname, '../src/main');
+    const mainSrc = [
+      fs.readFileSync(path.join(__dirname, '../src/main.js'), 'utf8'),
+      ...fs.readdirSync(mainDir).filter(f => f.endsWith('.js')).map(f => fs.readFileSync(path.join(mainDir, f), 'utf8'))
+    ].join('\n');
     const preloadSrc = fs.readFileSync(path.join(__dirname, '../src/preload.js'), 'utf8');
     const uxPagesSrc = fs.readFileSync(path.join(__dirname, '../src/ux-pages.js'), 'utf8');
 
@@ -203,7 +207,7 @@ const { manager } = require('../src/data-directory');
       'initial:open-workbook', 'cancellations:open-workbook',
       'openings:info', 'openings:choose-workbook', 'openings:use-default', 'openings:open-workbook'
     ]) {
-      assert.ok(mainSrc.includes(`'${channel}'`), `main.js missing IPC handler ${channel}`);
+      assert.ok(mainSrc.includes(`'${channel}'`), `main backends missing IPC handler ${channel}`);
       assert.ok(preloadSrc.includes(`'${channel}'`), `preload.js missing IPC bridge ${channel}`);
     }
 

@@ -24,9 +24,9 @@ for (const [date, expected] of [
   ['', false], ['NONE', false], ['09/08 & 09/10', false], ['02/30/2026', false]
 ]) assert.equal(rules.isPastDate(date, today), expected, `Overdue: ${date}`);
 const ux = fs.readFileSync(path.join(__dirname, '../src/ux-pages2.js'), 'utf8');
-const renderer = fs.readFileSync(path.join(__dirname, '../src/renderer.js'), 'utf8');
+const renderer = fs.readFileSync(path.join(__dirname, '../src/renderer/forms-helpers.js'), 'utf8');
 const html = fs.readFileSync(path.join(__dirname, '../src/index.html'), 'utf8');
-assert.ok(html.indexOf('waitlist-rules.js') < html.indexOf('renderer.js'));
+assert.ok(html.indexOf('waitlist-rules.js') < html.indexOf('renderer/forms-helpers.js'));
 assert.match(ux, /key === 'date' \? 'Date Added'/);
 assert.match(ux, /section === 'followup' && key === 'type'/);
 assert.match(ux, /WaitlistRules\.isPastDate\(r\[key\]\)/);
