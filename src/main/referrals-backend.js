@@ -7,6 +7,11 @@ const ExcelJS = require('exceljs');
 const WorkbookSettings = require('../workbook-settings');
 const WorkbookIO = require('../workbook-io');
 const {
+  resolveAuditActor,
+  cleanHeaderLabel,
+  ensureColumnsOnRow
+} = require('./audit-user');
+const {
   hasValue,
   serializeDate,
   toExcelDate,
@@ -42,6 +47,22 @@ const DATA_HEADERS = [
   'Referring Doctor Phone',
   'Amblyopia/Strabismus'
 ];
+const REFERRAL_AUDIT_COLUMNS = [
+  { label: 'Created By', width: 16 },
+  { label: 'Created At', width: 20 },
+  { label: '1st Contact By', width: 16 },
+  { label: '1st Contact Recorded At', width: 22 },
+  { label: '2nd Contact By', width: 16 },
+  { label: '2nd Contact Recorded At', width: 22 },
+  { label: '3rd Contact By', width: 16 },
+  { label: '3rd Contact Recorded At', width: 22 },
+  { label: 'Call Referring Dr. By', width: 20 },
+  { label: 'Call Referring Dr. At', width: 20 },
+  { label: 'Thank You Letter By', width: 20 },
+  { label: 'Thank You Letter At', width: 20 },
+  { label: 'Not Booked By', width: 16 },
+  { label: 'Not Booked At', width: 20 }
+];
 const SYSTEM_REFERRAL_HEADERS = new Set(['Referral PDF', 'Booking Status']);
 const DATE_FIELDS = new Set(['Date', 'DOB', 'Call Referring Dr.', 'Letter to Patient', 'Thank You Letter']);
 const DATETIME_FIELDS = new Set(['1st Contact - Date/Time', '2nd Contact - Date/Time', '3rd Contact - Date/Time']);
@@ -76,7 +97,58 @@ function parseReferralFiles(value) {
   return String(value).split('||').map(x => x.trim()).filter(Boolean).slice(0, 3);
 }
 
-function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths, queueWrite }) {
+function buildReferralHeaderMap(ws) {
+  const headerMap = {};
+  const maxCol = Math.max(ws.columnCount || 0, DATA_HEADERS.length);
+  for (let c = 1; c <= maxCol; c++) {
+    const label = cleanHeaderLabel(ws.getCell(1, c).value);
+    if (label && !headerMap[label]) headerMap[label] = c;
+  }
+  return headerMap;
+}
+
+function setReferralAuditPair(ws, headerMap, r, byLabel, atLabel, actor) {
+  if (!actor || !actor.user) return;
+  if (headerMap[byLabel]) ws.getCell(r, headerMap[byLabel]).value = actor.user;
+  if (headerMap[atLabel]) ws.getCell(r, headerMap[atLabel]).value = actor.at;
+}
+
+function clearReferralAuditPair(ws, headerMap, r, byLabel, atLabel) {
+  if (headerMap[byLabel]) ws.getCell(r, headerMap[byLabel]).value = null;
+  if (headerMap[atLabel]) ws.getCell(r, headerMap[atLabel]).value = null;
+}
+
+function applyReferralAuditTransitions(ws, headerMap, r, prevRec, nextRec, actor) {
+  for (const prefix of ['1st', '2nd', '3rd']) {
+    const prevDt = String(prevRec[`${prefix} Contact - Date/Time`] || '').trim();
+    const nextDt = String(nextRec[`${prefix} Contact - Date/Time`] || '').trim();
+    const prevComment = String(prevRec[`${prefix} Contact - Comment`] || '').trim();
+    const nextComment = String(nextRec[`${prefix} Contact - Comment`] || '').trim();
+    const byLabel = `${prefix} Contact By`;
+    const atLabel = `${prefix} Contact Recorded At`;
+    if (!nextDt && !nextComment) {
+      if (prevDt || prevComment) clearReferralAuditPair(ws, headerMap, r, byLabel, atLabel);
+    } else if (nextDt !== prevDt || nextComment !== prevComment) {
+      setReferralAuditPair(ws, headerMap, r, byLabel, atLabel, actor);
+    }
+  }
+  const simpleFields = [
+    ['Call Referring Dr.', 'Call Referring Dr. By', 'Call Referring Dr. At'],
+    ['Thank You Letter', 'Thank You Letter By', 'Thank You Letter At'],
+    ['Reason for Not Booking', 'Not Booked By', 'Not Booked At']
+  ];
+  for (const [field, byLabel, atLabel] of simpleFields) {
+    const prevVal = String(prevRec[field] || '').trim();
+    const nextVal = String(nextRec[field] || '').trim();
+    if (!nextVal) {
+      if (prevVal) clearReferralAuditPair(ws, headerMap, r, byLabel, atLabel);
+    } else if (nextVal !== prevVal) {
+      setReferralAuditPair(ws, headerMap, r, byLabel, atLabel, actor);
+    }
+  }
+}
+
+function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths, queueWrite, userSession }) {
   async function backupWorkbook() {
     return createWorkbookBackup(paths.workbookPath(), paths.backupsDir(), 'Referral_Follow_Up');
   }
@@ -133,7 +205,7 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
     }
   }
 
-  function ensureSchema(ws) {
+  function ensureSchema(ws, headerMap) {
     let changed = false;
     DATA_HEADERS.forEach((header, idx) => {
       const cell = ws.getCell(1, idx + 1);
@@ -150,12 +222,25 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
         cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
         const widths = { 'Parent Name': 24, 'Phone': 18, 'Email': 30, 'Grade': 14, 'Referring Doctor': 24, 'Office Name': 28, 'Referring Doctor Phone': 20, 'Amblyopia/Strabismus': 22 };
         ws.getColumn(idx + 1).width = widths[header] || 20;
+        headerMap[header] = idx + 1;
         changed = true;
       } else if (idx >= 18 && existing !== header) {
         throw new Error('Workbook columns do not match the required Referral Follow-Up template.');
+      } else {
+        headerMap[header] = idx + 1;
       }
     });
-    if (changed) ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: Math.max(ws.rowCount, 2), column: DATA_HEADERS.length } };
+    const auditMig = ensureColumnsOnRow(ws, 1, headerMap, REFERRAL_AUDIT_COLUMNS, {
+      minLastCol: DATA_HEADERS.length,
+      styleCol: 1,
+      fallbackStyle: {
+        font: { bold: true, color: { argb: 'FFFFFFFF' } },
+        fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF17345C' } },
+        alignment: { vertical: 'middle', horizontal: 'center', wrapText: true }
+      }
+    });
+    if (auditMig.changed) changed = true;
+    if (changed) ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: Math.max(ws.rowCount, 2), column: Math.max(DATA_HEADERS.length, auditMig.lastCol) } };
     return changed;
   }
 
@@ -178,23 +263,30 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
     if (!check.ok) {
       throw new Error('Workbook columns do not match the required Referral Follow-Up template.');
     }
+    const headerMap = buildReferralHeaderMap(ws);
     if (forWrite) {
-      const migrated = ensureSchema(ws);
+      const migrated = ensureSchema(ws, headerMap);
       if (migrated) {
         const guide = wb.getWorksheet('Field Guide');
         if (guide) {
           const existing = new Set();
           for (let r = 2; r <= guide.rowCount; r++) existing.add(String(guide.getCell(r, 1).value || '').trim());
-          for (const [field, type] of [['Parent Name', 'Text'], ['Phone', 'Text'], ['Email', 'Text'], ['Grade', 'Text'], ['Referring Doctor', 'Text'], ['Office Name', 'Text'], ['Referring Doctor Phone', 'Text / phone number'], ['Amblyopia/Strabismus', 'Text (Yes/No)']]) {
+          const guideRows = [
+            ['Parent Name', 'Text'], ['Phone', 'Text'], ['Email', 'Text'], ['Grade', 'Text'],
+            ['Referring Doctor', 'Text'], ['Office Name', 'Text'], ['Referring Doctor Phone', 'Text / phone number'],
+            ['Amblyopia/Strabismus', 'Text (Yes/No)'],
+            ...REFERRAL_AUDIT_COLUMNS.map((c) => [c.label, c.label.endsWith('At') ? 'Audit Timestamp' : 'Audit User'])
+          ];
+          for (const [field, type] of guideRows) {
             if (!existing.has(field)) guide.addRow([field, type]);
           }
         }
       }
     }
-    return { wb, ws, filePath, fileHash };
+    return { wb, ws, headerMap, filePath, fileHash };
   }
 
-  function rowToRecord(row, fileHash = '') {
+  function rowToRecord(row, fileHash = '', headerMap = null) {
     const rec = {};
     DATA_HEADERS.forEach((h, i) => {
       let v = row.getCell(i + 1).value;
@@ -203,6 +295,10 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
       if (DATETIME_FIELDS.has(h)) v = serializeDate(v, true);
       rec[h] = v ?? '';
     });
+    for (const colDef of REFERRAL_AUDIT_COLUMNS) {
+      const c = headerMap && headerMap[colDef.label];
+      rec[colDef.label] = c ? cleanHeaderLabel(row.getCell(c).value) : '';
+    }
     rec._row = row.number;
     rec._status = deriveStatus(rec);
     rec._next_attempt = nextAttempt(rec);
@@ -219,12 +315,13 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
     return rec;
   }
 
-  function allRecords(ws, fileHash = '') {
+  function allRecords(ws, fileHash = '', headerMap = null) {
+    const map = headerMap || buildReferralHeaderMap(ws);
     const out = [];
     for (let r = 2; r <= ws.rowCount; r++) {
       const row = ws.getRow(r);
       if (!hasValue(row.getCell(2).value)) continue;
-      out.push(rowToRecord(row, fileHash));
+      out.push(rowToRecord(row, fileHash, map));
     }
     return out;
   }
@@ -362,12 +459,12 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
     });
   }
 
-  function assertReferralRow(ws, rowNumber, fileHash, guard) {
+  function assertReferralRow(ws, rowNumber, fileHash, guard, headerMap = null) {
     const r = Number(rowNumber);
     if (!Number.isInteger(r) || r < 2 || r > ws.rowCount || !hasValue(ws.getCell(r, 2).value)) {
       throw new Error('Referral not found.');
     }
-    const current = rowToRecord(ws.getRow(r), fileHash);
+    const current = rowToRecord(ws.getRow(r), fileHash, headerMap || buildReferralHeaderMap(ws));
     WorkbookIO.assertExpectedRow({
       rowNumber: r,
       currentRecord: current,
@@ -403,13 +500,13 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
   });
 
   ipcMain.handle('referrals:list', async () => {
-    const { ws, fileHash } = await loadWorkbook({ forWrite: false });
-    return allRecords(ws, fileHash);
+    const { ws, headerMap, fileHash } = await loadWorkbook({ forWrite: false });
+    return allRecords(ws, fileHash, headerMap);
   });
 
   ipcMain.handle('referrals:export-contacted-report', async () => {
-    const { ws, fileHash } = await loadWorkbook({ forWrite: false });
-    const records = allRecords(ws, fileHash).filter(r => hasValue(r['Call Referring Dr.']));
+    const { ws, headerMap, fileHash } = await loadWorkbook({ forWrite: false });
+    const records = allRecords(ws, fileHash, headerMap).filter(r => hasValue(r['Call Referring Dr.']));
     if (!records.length) throw new Error('No patients have a Referring Doctor contact date yet.');
     const result = await dialog.showSaveDialog(getMainWindow(), {
       title: 'Save Referring Doctor Contact Report',
@@ -446,16 +543,17 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
   });
 
   ipcMain.handle('referrals:get', async (_, rowNumber) => {
-    const { ws, fileHash } = await loadWorkbook({ forWrite: false });
+    const { ws, headerMap, fileHash } = await loadWorkbook({ forWrite: false });
     if (!Number.isInteger(rowNumber) || rowNumber < 2 || rowNumber > ws.rowCount) return null;
     const row = ws.getRow(rowNumber);
     if (!hasValue(row.getCell(2).value)) return null;
-    return rowToRecord(row, fileHash);
+    return rowToRecord(row, fileHash, headerMap);
   });
 
   ipcMain.handle('referrals:create', (_, data) => queueWrite(() => WorkbookIO.withFileLock(paths.workbookPath(), async () => {
+    const actor = resolveAuditActor(userSession);
     if (!String(data['Patient Name'] || '').trim()) throw new Error('Patient Name is required.');
-    const { wb, ws, filePath, fileHash } = await loadWorkbook({ forWrite: true });
+    const { wb, ws, headerMap, filePath, fileHash } = await loadWorkbook({ forWrite: true });
     const rowNumber = firstAvailableRow(ws);
     writeRecord(ws, rowNumber, data);
     if (Array.isArray(data._pdfSourcePaths) && data._pdfSourcePaths.length) {
@@ -464,15 +562,19 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
       ws.getCell(rowNumber, DATA_HEADERS.indexOf('Referral PDF') + 1).font = { name: 'Aptos', size: 10, color: { argb: 'FF008000' } };
     }
     ws.getCell(rowNumber, DATA_HEADERS.indexOf('Booking Status') + 1).value = '';
+    setReferralAuditPair(ws, headerMap, rowNumber, 'Created By', 'Created At', actor);
+    const createdRec = rowToRecord(ws.getRow(rowNumber), fileHash, headerMap);
+    applyReferralAuditTransitions(ws, headerMap, rowNumber, {}, createdRec, actor);
     await saveWorkbook(wb, { filePath, beforeHash: fileHash });
     const moveWarnings = await recycleReferralSources(data._pdfSourcePaths);
     return { rowNumber, moveWarnings };
   })));
 
   ipcMain.handle('referrals:update', (_, rowNumber, data, guardArg) => queueWrite(() => WorkbookIO.withFileLock(paths.workbookPath(), async () => {
-    const { wb, ws, filePath, fileHash } = await loadWorkbook({ forWrite: true });
+    const actor = resolveAuditActor(userSession);
+    const { wb, ws, headerMap, filePath, fileHash } = await loadWorkbook({ forWrite: true });
     const guard = WorkbookIO.normalizeGuard(guardArg, data);
-    const { r } = assertReferralRow(ws, rowNumber, fileHash, guard);
+    const { r, current } = assertReferralRow(ws, rowNumber, fileHash, guard, headerMap);
     writeRecord(ws, r, data);
     if (Array.isArray(data._pdfSourcePaths) && data._pdfSourcePaths.length) {
       const pdfCol = DATA_HEADERS.indexOf('Referral PDF') + 1;
@@ -481,14 +583,16 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
       ws.getCell(r, pdfCol).value = files.join('||');
       ws.getCell(r, pdfCol).font = { name: 'Aptos', size: 10, color: { argb: 'FF008000' } };
     }
+    const updatedRec = rowToRecord(ws.getRow(r), fileHash, headerMap);
+    applyReferralAuditTransitions(ws, headerMap, r, current, updatedRec, actor);
     await saveWorkbook(wb, { filePath, beforeHash: fileHash, expectedFileHash: guard?.expectedFileHash });
     const moveWarnings = await recycleReferralSources(data._pdfSourcePaths);
     return { rowNumber: r, moveWarnings };
   })));
 
   ipcMain.handle('referrals:attach-pdf', (_, rowNumber, pdfSourcePaths, guardArg) => queueWrite(() => WorkbookIO.withFileLock(paths.workbookPath(), async () => {
-    const { wb, ws, filePath, fileHash } = await loadWorkbook({ forWrite: true });
-    const { r } = assertReferralRow(ws, rowNumber, fileHash, WorkbookIO.normalizeGuard(guardArg));
+    const { wb, ws, headerMap, filePath, fileHash } = await loadWorkbook({ forWrite: true });
+    const { r } = assertReferralRow(ws, rowNumber, fileHash, WorkbookIO.normalizeGuard(guardArg), headerMap);
     const sources = Array.isArray(pdfSourcePaths) ? pdfSourcePaths.filter(Boolean) : [];
     if (!sources.length) return { rowNumber: r, moveWarnings: [] };
     const patientName = String(ws.getCell(r, DATA_HEADERS.indexOf('Patient Name') + 1).value || 'patient').trim();
@@ -503,12 +607,13 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
   })));
 
   ipcMain.handle('referrals:add-contact', (_, rowNumber, payload, guardArg) => queueWrite(() => WorkbookIO.withFileLock(paths.workbookPath(), async () => {
+    const actor = resolveAuditActor(userSession);
     const attempt = Number(payload.attempt);
     if (![1, 2, 3].includes(attempt)) throw new Error('Invalid contact attempt.');
     if (!payload.contact_datetime) throw new Error('Contact date/time is required.');
-    const { wb, ws, filePath, fileHash } = await loadWorkbook({ forWrite: true });
+    const { wb, ws, headerMap, filePath, fileHash } = await loadWorkbook({ forWrite: true });
     const guard = WorkbookIO.normalizeGuard(guardArg, payload);
-    const { r } = assertReferralRow(ws, rowNumber, fileHash, guard);
+    const { r, current } = assertReferralRow(ws, rowNumber, fileHash, guard, headerMap);
     const prefixes = { 1: '1st', 2: '2nd', 3: '3rd' };
     const prefix = prefixes[attempt];
     const dtCol = DATA_HEADERS.indexOf(`${prefix} Contact - Date/Time`) + 1;
@@ -516,14 +621,17 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
     ws.getCell(r, dtCol).value = toExcelDate(payload.contact_datetime, true);
     ws.getCell(r, dtCol).numFmt = 'mm/dd/yyyy h:mm AM/PM';
     ws.getCell(r, commentCol).value = String(payload.comment || '').trim() || null;
+    const updatedRec = rowToRecord(ws.getRow(r), fileHash, headerMap);
+    applyReferralAuditTransitions(ws, headerMap, r, current, updatedRec, actor);
     await saveWorkbook(wb, { filePath, beforeHash: fileHash, expectedFileHash: guard?.expectedFileHash });
     return true;
   })));
 
   ipcMain.handle('referrals:update-next-steps', (_, rowNumber, payload, guardArg) => queueWrite(() => WorkbookIO.withFileLock(paths.workbookPath(), async () => {
-    const { wb, ws, filePath, fileHash } = await loadWorkbook({ forWrite: true });
+    const actor = resolveAuditActor(userSession);
+    const { wb, ws, headerMap, filePath, fileHash } = await loadWorkbook({ forWrite: true });
     const guard = WorkbookIO.normalizeGuard(guardArg, payload);
-    const { r } = assertReferralRow(ws, rowNumber, fileHash, guard);
+    const { r, current } = assertReferralRow(ws, rowNumber, fileHash, guard, headerMap);
     for (const h of ['Call Referring Dr.', 'Letter to Patient', 'Thank You Letter']) {
       const col = DATA_HEADERS.indexOf(h) + 1;
       ws.getCell(r, col).value = toExcelDate(payload[h], false);
@@ -531,23 +639,25 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
     }
     const reasonCol = DATA_HEADERS.indexOf('Reason for Not Booking') + 1;
     ws.getCell(r, reasonCol).value = String(payload['Reason for Not Booking'] || '').trim() || null;
+    const updatedRec = rowToRecord(ws.getRow(r), fileHash, headerMap);
+    applyReferralAuditTransitions(ws, headerMap, r, current, updatedRec, actor);
     await saveWorkbook(wb, { filePath, beforeHash: fileHash, expectedFileHash: guard?.expectedFileHash });
     return true;
   })));
 
   ipcMain.handle('referrals:set-booking-status', (_, rowNumber, status, guardArg) => queueWrite(() => WorkbookIO.withFileLock(paths.workbookPath(), async () => {
-    const { wb, ws, filePath, fileHash } = await loadWorkbook({ forWrite: true });
+    const { wb, ws, headerMap, filePath, fileHash } = await loadWorkbook({ forWrite: true });
     const guard = WorkbookIO.normalizeGuard(guardArg);
-    const { r } = assertReferralRow(ws, rowNumber, fileHash, guard);
+    const { r } = assertReferralRow(ws, rowNumber, fileHash, guard, headerMap);
     ws.getCell(r, DATA_HEADERS.indexOf('Booking Status') + 1).value = status === 'Scheduled' ? 'Scheduled' : '';
     await saveWorkbook(wb, { filePath, beforeHash: fileHash, expectedFileHash: guard?.expectedFileHash });
     return true;
   })));
 
   ipcMain.handle('referrals:delete', (_, rowNumber, guardArg) => queueWrite(() => WorkbookIO.withFileLock(paths.workbookPath(), async () => {
-    const { wb, ws, filePath, fileHash } = await loadWorkbook({ forWrite: true });
+    const { wb, ws, headerMap, filePath, fileHash } = await loadWorkbook({ forWrite: true });
     const guard = WorkbookIO.normalizeGuard(guardArg);
-    const { r } = assertReferralRow(ws, rowNumber, fileHash, guard);
+    const { r } = assertReferralRow(ws, rowNumber, fileHash, guard, headerMap);
     ws.spliceRows(r, 1);
     await saveWorkbook(wb, { filePath, beforeHash: fileHash, expectedFileHash: guard?.expectedFileHash });
     return true;
@@ -562,12 +672,12 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
   });
 
   ipcMain.handle('pdf:open', async (_, rowNumber, fileIndex = 0) => {
-    const { ws, fileHash } = await loadWorkbook({ forWrite: false });
+    const { ws, headerMap, fileHash } = await loadWorkbook({ forWrite: false });
     const r = Number(rowNumber);
     if (!Number.isInteger(r) || r < 2 || r > ws.rowCount || !hasValue(ws.getCell(r, 2).value)) {
       throw new Error('Referral not found.');
     }
-    const rec = rowToRecord(ws.getRow(r), fileHash);
+    const rec = rowToRecord(ws.getRow(r), fileHash, headerMap);
     const files = parseReferralFiles(rec['Referral PDF']);
     const idx = Number(fileIndex);
     if (!Number.isInteger(idx) || idx < 0 || !files.length || !files[idx]) throw new Error('Referral PDF file was not found for this patient.');
@@ -585,4 +695,4 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
   return { markMatchingReferralScheduled };
 }
 
-module.exports = { registerReferralsBackend, DATA_HEADERS };
+module.exports = { registerReferralsBackend, DATA_HEADERS, REFERRAL_AUDIT_COLUMNS };
