@@ -216,6 +216,13 @@ async function relinkSetupFormEntry(filePath, oldRec, newRec, options = {}) {
     const plan = planRelink(store, oldSig, newSig);
     if (plan.action !== 'relink') return { changed: false };
 
+    const nextFormData = plan.entry.formData && typeof plan.entry.formData === 'object'
+      ? stripSensitivePaymentData({
+        ...plan.entry.formData,
+        ...(newRec.patientName ? { patientName: newRec.patientName } : {})
+      })
+      : plan.entry.formData;
+
     store.entries[plan.oldIdx] = {
       ...plan.entry,
       signature: newSig,
@@ -223,7 +230,7 @@ async function relinkSetupFormEntry(filePath, oldRec, newRec, options = {}) {
       patientName: newRec.patientName || '',
       dob: newRec.dob || '',
       initialContactDate: newRec.initialContactDate || '',
-      formData: plan.entry.formData ? stripSensitivePaymentData(plan.entry.formData) : plan.entry.formData,
+      formData: nextFormData,
       updatedAt: new Date().toISOString()
     };
 

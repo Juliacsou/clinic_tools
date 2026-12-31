@@ -227,6 +227,10 @@ function setupRecordToForm(r, extra = {}) {
     ...(isAmb ? { doctorAmblyopia: true, doctorStrabismus: true } : {})
   };
   const merged = { ...base, ...(extra || {}) };
+  // Keep Setup Excel's current patientName authoritative over stale sidecar data on reopen.
+  if (String(r.patientName || '').trim()) {
+    merged.patientName = String(r.patientName).trim();
+  }
   // Keep Setup Excel's examType routing authoritative when reopening edited records.
   if (isYoung) {
     merged.youngExamType = r.examType || '';

@@ -1162,6 +1162,85 @@ function createInteractiveDomStub() {
     assert.equal(directPost.addPatientCrystal, 'YES');
     assert.equal(directPost.examDoctor, 'Dr. McDermed', 'Checklist save triggering migration must preserve legacy sidecar doctor without guard conflict');
 
+    // ------------------------------------------------------------------
+    // 13. Setup patientName precedence over stale sidecar on reopen + sidecar sync on legacy name edit
+    // ------------------------------------------------------------------
+    const legacyNameForm = {
+      date: '2026-03-18',
+      patientName: 'Maria Typo Legacy',
+      firstName: '',
+      lastName: '',
+      dob: '2015-11-04',
+      devExamType: 'VDE',
+      doctor: 'Dr. McDermed',
+      doctorNotes: 'Legacy clinical note'
+    };
+    const legacyNameAdd = await ipc.invoke('setup:add-from-initial', legacyNameForm);
+    await ipc.invoke('setup:save-form-data', legacyNameAdd.rowNumber, legacyNameForm, {
+      expectedSignature: legacyNameAdd.signature,
+      guard: {
+        expectedFileHash: legacyNameAdd.fileHash,
+        expectedRecordHash: legacyNameAdd.recordHash,
+        expectedIdentity: legacyNameAdd.identity
+      }
+    });
+    const beforeNameFix = await ipc.invoke('setup:get', legacyNameAdd.rowNumber);
+    assert.equal(beforeNameFix.patientName, 'Maria Typo Legacy');
+    assert.equal(beforeNameFix.firstName, '');
+    assert.equal(beforeNameFix.lastName, '');
+
+    // 13a. Correct legacy patientName in Setup (still without First/Last Name) -> sidecar syncs & reopen keeps corrected name
+    await ipc.invoke('setup:update', beforeNameFix._row, {
+      patientName: 'Maria Corrected Legacy'
+    }, {
+      expectedFileHash: beforeNameFix._fileHash,
+      expectedRecordHash: beforeNameFix._recordHash,
+      expectedIdentity: beforeNameFix._identity
+    });
+    const afterNameFix = await ipc.invoke('setup:get', beforeNameFix._row);
+    const afterNameSidecar = await ipc.invoke('setup:get-form-data', beforeNameFix._row);
+    assert.equal(afterNameFix.patientName, 'Maria Corrected Legacy');
+    assert.equal(afterNameFix.firstName, '', 'Correcting legacy patientName must not guess First Name');
+    assert.equal(afterNameFix.lastName, '', 'Correcting legacy patientName must not guess Last Name');
+    assert.equal(afterNameSidecar.patientName, 'Maria Corrected Legacy', 'Relinked sidecar must sync updated patientName');
+    assert.equal(afterNameSidecar.doctorNotes, 'Legacy clinical note', 'Relinked sidecar must preserve historical notes');
+
+    // Reopen with synced sidecar AND with a stale sidecar (e.g. external Excel edit) -> Setup name MUST prevail
+    const reopenedSynced = uiSandbox.setupRecordToForm(afterNameFix, afterNameSidecar);
+    assert.equal(reopenedSynced.patientName, 'Maria Corrected Legacy');
+    assert.equal(reopenedSynced.firstName, '');
+    assert.equal(reopenedSynced.lastName, '');
+
+    const reopenedStaleSidecar = uiSandbox.setupRecordToForm(afterNameFix, {
+      ...legacyNameForm,
+      patientName: 'Maria Typo Legacy'
+    });
+    assert.equal(reopenedStaleSidecar.patientName, 'Maria Corrected Legacy', 'Current Setup patientName must prevail over stale extra.patientName on reopen');
+    assert.equal(reopenedStaleSidecar.firstName, '', 'Reopening corrected legacy record must not infer First Name');
+    assert.equal(reopenedStaleSidecar.lastName, '', 'Reopening corrected legacy record must not infer Last Name');
+
+    // Render Initial Contact form with the reopened corrected legacy record -> no reversion and no false mismatch warning
+    dom.resetFromPrefill(reopenedStaleSidecar);
+    uiSandbox.renderInitialForm(reopenedStaleSidecar, { setupRow: afterNameFix._row });
+    assert.equal(dom.elementsByName.get('patientName').value, 'Maria Corrected Legacy');
+    assert.equal(dom.elementsByName.get('firstName').value, '');
+    assert.equal(dom.elementsByName.get('lastName').value, '');
+    assert.equal(dom.elementsById.get('adminNameMismatchWarn').hidden, true);
+
+    // 13b. Capitalization-only patientName edit (same normalized signature) also syncs sidecar
+    await ipc.invoke('setup:update', afterNameFix._row, {
+      patientName: 'MARIA CORRECTED LEGACY'
+    }, {
+      expectedFileHash: afterNameFix._fileHash,
+      expectedRecordHash: afterNameFix._recordHash,
+      expectedIdentity: afterNameFix._identity
+    });
+    const afterCasingFix = await ipc.invoke('setup:get', afterNameFix._row);
+    const afterCasingSidecar = await ipc.invoke('setup:get-form-data', afterNameFix._row);
+    assert.equal(afterCasingFix.patientName, 'MARIA CORRECTED LEGACY');
+    assert.equal(afterCasingSidecar.patientName, 'MARIA CORRECTED LEGACY', 'Casing-only patientName edit must also sync to sidecar');
+    assert.equal(uiSandbox.setupRecordToForm(afterCasingFix, afterCasingSidecar).patientName, 'MARIA CORRECTED LEGACY');
+
     console.log('Stage 1 administrative fields, legacy migration, Schedule Incomplete handoff, family independence, Setup copy UI, and script/PDF preservation: PASS');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

@@ -435,13 +435,15 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
       const newSig = SetupFormStore.setupFormSignature(newRec);
       const needsRelink = oldSig !== newSig;
       const updatedAdminKeys = SETUP_ADMIN_KEYS.filter((k) => k in data);
-      const needsSidecarLock = needsRelink || (updatedAdminKeys.length > 0 && fs.existsSync(paths.setupFormDataPath()));
+      const nameChangedInExcel = ('patientName' in data) && String(oldRec.patientName || '') !== String(newRec.patientName || '');
+      const needsPostRelinkPatch = (updatedAdminKeys.length > 0 || (nameChangedInExcel && !needsRelink)) && fs.existsSync(paths.setupFormDataPath());
+      const needsSidecarLock = needsRelink || needsPostRelinkPatch;
 
       const doWriteAndRelink = async () => {
         if (needsRelink) {
           // Validate sidecar store (corruption, collisions, ambiguity) BEFORE modifying Excel
           await SetupFormStore.assertRelinkSafe(paths.setupFormDataPath(), oldRec, newRec);
-        } else if (updatedAdminKeys.length > 0 && fs.existsSync(paths.setupFormDataPath())) {
+        } else if (needsPostRelinkPatch) {
           // Validate sidecar store integrity before mutating Excel
           await SetupFormStore.readSetupFormStore(paths.setupFormDataPath());
         }
@@ -455,11 +457,14 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
         if (needsRelink) {
           await SetupFormStore.relinkSetupFormEntry(paths.setupFormDataPath(), oldRec, newRec, { backupDir: paths.setupBackupsDir() });
         }
-        // Keep any existing sidecar formData in sync when administrative fields are explicitly updated/cleared via Setup edit.
-        if (updatedAdminKeys.length > 0 && fs.existsSync(paths.setupFormDataPath())) {
+        // Keep any existing sidecar formData in sync when administrative fields or patientName (e.g. casing) are updated via Setup edit.
+        if (needsPostRelinkPatch) {
           const existingSidecar = await SetupFormStore.getSetupFormEntry(paths.setupFormDataPath(), newRec);
           if (existingSidecar && typeof existingSidecar === 'object') {
             const patchedForm = { ...existingSidecar };
+            if (nameChangedInExcel && newRec.patientName) {
+              patchedForm.patientName = newRec.patientName;
+            }
             for (const k of updatedAdminKeys) {
               patchedForm[k] = data[k] === null || data[k] === undefined ? '' : String(data[k]);
             }
