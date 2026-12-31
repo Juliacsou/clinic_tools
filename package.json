@@ -25,9 +25,10 @@
     "test:data-integrity": "node tests/data-integrity.test.js",
     "test:setup-integrity": "node tests/setup-integrity.test.js",
     "test:setup-admin": "node tests/setup-admin-fields.test.js",
+    "test:audit-log": "node tests/user-audit-logging.test.js",
     "test:reports-concurrency": "node tests/reports-concurrency.test.js",
     "test:security-ipc": "node tests/security-ipc.test.js",
-    "test:all": "npm run test:monthly && npm run test:weekly && npm run test:family && npm run test:deps && npm run test:workflow && npm run test:cancel-list && npm run test:security-policy && npm run test:integrity && npm run test:amblyopia && npm run test:cancel-manual && npm run test:workbook-settings && npm run test:data-integrity && npm run test:setup-integrity && npm run test:setup-admin && npm run test:reports-concurrency && npm run test:security-ipc",
+    "test:all": "npm run test:monthly && npm run test:weekly && npm run test:family && npm run test:deps && npm run test:workflow && npm run test:cancel-list && npm run test:security-policy && npm run test:integrity && npm run test:amblyopia && npm run test:cancel-manual && npm run test:workbook-settings && npm run test:data-integrity && npm run test:setup-integrity && npm run test:setup-admin && npm run test:audit-log && npm run test:reports-concurrency && npm run test:security-ipc",
     "test:cancel-list": "node tests/cancellation-list.test.js",
     "test:security-policy": "node tests/audit-policy.test.js",
     "test:integrity": "node tests/project-integrity.test.js"
