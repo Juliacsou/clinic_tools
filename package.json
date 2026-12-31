@@ -16,7 +16,7 @@
     "test:monthly": "node tests/monthly.test.js && node tests/monthly-csv-filtering.test.js && node tests/monthly-workspace.test.js && node tests/monthly-write-real-adapter.test.js && node tests/monthly-table-ui.test.js && node tests/monthly-duplicate-history.test.js && node tests/monthly-excel-duplicate.test.js && node tests/monthly-office-followup.test.js && node tests/monthly-year-separators.test.js && node tests/monthly-write-verification.test.js && node tests/monthly-physical-excel.test.js",
     "test:weekly": "node tests/us-dates.test.js && node tests/weekly.test.js && node tests/weekly-three-csv.test.js && node tests/weekly-three-csv-integration.test.js && node tests/weekly-three-csv-ui.test.js && node tests/weekly-workspace.test.js && node tests/weekly-ui.test.js && node tests/weekly-excel-bridge.test.js && node tests/weekly-layout.test.js && node tests/weekly-physical-write.test.js && node tests/weekly-template-row.test.js && node tests/data-directory.test.js && node tests/weekly-chart-history.test.js && node tests/weekly-history-table.test.js && node tests/weekly-dashboard.test.js && node tests/waitlist-rules.test.js",
     "test:waitlist": "node tests/waitlist-rules.test.js",
-    "test:family": "node tests/initial-family.test.js",
+    "test:family": "node tests/initial-family.test.js && node tests/family-contact-independence.test.js",
     "test:deps": "node tests/dependency-compat.test.js",
     "test:workflow": "node tests/v224-workflows.test.js",
     "test:amblyopia": "node tests/amblyopia-strabismus.test.js",
