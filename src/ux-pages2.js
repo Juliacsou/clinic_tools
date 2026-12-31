@@ -162,22 +162,6 @@
   }
 
 
-  /* "Dr. Name @ Office" in Referral source -> doctor and clinic for the phone script. Anything else is left blank. */
-  function splitReferral(src) {
-    const s = String(src || ''); const i = s.indexOf('@');
-    if (i < 0) return null;
-    let doctor = s.slice(0, i).trim(); const clinic = s.slice(i + 1).trim();
-    if (!doctor || !clinic) return null;
-    if (!/^dr\.?\s/i.test(doctor)) doctor = `Dr. ${doctor}`;
-    return { doctor, clinic };
-  }
-  function followUpPanelFor(r) {
-    let html = followUpScriptPanel(r.patientName);
-    const ref = splitReferral(r.referralSource);
-    if (ref) html = html.replace(/Dr\. _{3,} at _{3,}/, `${esc(ref.doctor)} at ${esc(ref.clinic)}`);
-    return html;
-  }
-
   /* ---- JSON import for a new cancelation (same idea as Referral: paste, preview, fill, review, save) ---- */
   const CANCEL_JSON_PROMPT = `Read the attached screenshot of an exam cancelation or no-show and return ONLY a JSON object with exactly these keys. Use an empty string "" for anything that is not clearly visible. Do not guess or invent anything.
 {
@@ -349,7 +333,6 @@
       footer: '<button type="button" class="btn btn-danger" id="deleteCancel">Delete patient</button><span class="spacer"></span><button type="button" class="btn" data-close>Close</button>',
       onMount: (root) => {
         const guard = UX.rowGuard(r);
-        const strip = (o) => { const m = { ...r, ...o }; delete m._row; delete m._state; return m; };
         const reopen = async (t) => { markClean(); await renderCancellationLanding(); openCancellationDrawer(rowNumber, t); };
         const contactForm=$('#cancelContactForm',root);
         if(contactForm)contactForm.onsubmit=async e=>{e.preventDefault();const payload=Object.fromEntries(new FormData(contactForm).entries());payload._guard=guard;try{payload.contact_datetime=parseUsDateTime(payload.contact_datetime,'Date/Time');await api().addCancellationContact(rowNumber,payload);showToast(attempt===3?'Third attempt saved. Case closed.':'Contact saved.');reopen(attempt===3?'close':'contact')}catch(err){showToast(errorMessage(err),'error')}};

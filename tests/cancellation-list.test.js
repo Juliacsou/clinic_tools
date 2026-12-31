@@ -25,7 +25,7 @@ const ui = fs.readFileSync(path.join(__dirname, '../src/ux-pages2.js'),'utf8');
 const html = fs.readFileSync(path.join(__dirname, '../src/index.html'),'utf8');
 assert.ok(html.indexOf('src="cancellation-list.js"') < html.indexOf('src="ux-pages2.js"'));
 const start = ui.indexOf('async function renderCancellationLanding()');
-const end = ui.indexOf('/* "Dr. Name @ Office"',start);
+const end = ui.indexOf('/* ---- JSON import for a new cancelation',start);
 const list = ui.slice(start,end);
 assert.ok(list.includes('key: \'attempts\''));
 assert.ok(list.includes('class="dots"'));

@@ -1926,7 +1926,6 @@ ipcMain.handle('setup:update',(_,rowNumber,data,guardArg)=>queueWrite(()=>update
 ipcMain.handle('setup:delete',(_,rowNumber,guardArg)=>queueWrite(()=>deleteSetupRecord(rowNumber,guardArg)));
 ipcMain.handle('setup:open-workbook',async()=>{const st=setupWorkbookState();if(!st.configured&&st.missingWorkbook)await ensureDataFiles();const filePath=setupWorkbookPath();if(!fs.existsSync(filePath))throw new Error('New Patient Setup Excel workbook was not found.');const result=await shell.openPath(filePath);if(result)throw new Error(result);return true;});
 ipcMain.handle('app:copy-text',async(_,text)=>{clipboard.writeText(String(text??''));return true;});
-ipcMain.handle('app:copy-rich',async(_,payload={})=>{const text=String(payload.text??'');const html=String(payload.html??'');clipboard.write({text,html});return true;});
 
 // ---------------- Initial Contact sidecar data for New Patient Setup ----------------
 function setupFormSignature(rec={}) {

@@ -15,7 +15,6 @@ contextBridge.exposeInMainWorld('clinicAPI', {
   setBookingStatus: (rowNumber, status, guard) => ipcRenderer.invoke('referrals:set-booking-status', rowNumber, status, guard),
   deleteReferral: (rowNumber, guard) => ipcRenderer.invoke('referrals:delete', rowNumber, guard),
   chooseReferralPdfs: () => ipcRenderer.invoke('pdf:choose'),
-  chooseReferralPdf: () => ipcRenderer.invoke('pdf:choose'),
   attachReferralPdfs: (rowNumber, pdfSourcePaths, guard) => ipcRenderer.invoke('referrals:attach-pdf', rowNumber, pdfSourcePaths, guard),
   openReferralPdf: (rowNumber, fileIndex = 0) => ipcRenderer.invoke('pdf:open', rowNumber, fileIndex),
   getDataLocation: () => ipcRenderer.invoke('app:data-location'),
@@ -94,7 +93,6 @@ contextBridge.exposeInMainWorld('clinicAPI', {
   deleteIncomplete: (rowNumber, guard) => ipcRenderer.invoke('incomplete:delete', rowNumber, guard),
   openIncompleteWorkbook: () => ipcRenderer.invoke('incomplete:open-workbook'),
   copyText: (text) => ipcRenderer.invoke('app:copy-text', text),
-  copyRich: (text, html) => ipcRenderer.invoke('app:copy-rich', {text, html}),
 
   getWaitlistInfo: () => ipcRenderer.invoke('waitlist:info'),
   chooseWaitlistWorkbook: () => ipcRenderer.invoke('waitlist:choose-workbook'),

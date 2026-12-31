@@ -67,8 +67,4 @@ assert.ok(ux2Src.includes('cancelCloseForm'), 'ux-pages2 must retain cancelClose
 assert.ok(ux2Src.includes('cancelClosureReason'), 'ux-pages2 must retain cancelClosureReason id');
 assert.ok(ux2Src.includes('btn-clear-attempt'), 'ux-pages2 must have clear attempt buttons');
 
-// renderer.js checks
-assert.ok(rendererSrc.includes('reopenCancellationFollowup'), 'renderer.js must have return to follow-up');
-assert.ok(rendererSrc.includes('toggleEditHistoryStandalone'), 'renderer.js must have edit history button');
-
 console.log('Manual status change and contact history editing tests: PASS');

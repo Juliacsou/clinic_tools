@@ -19,16 +19,16 @@ assert.ok(mainContent.includes('INCOMPLETE_AMBLYOPIA_HEADER'), 'main.js must def
 assert.ok(mainContent.includes('ensureIncompleteAmblyopiaColumn'), 'main.js must migrate incomplete workbook for Amb/Strab');
 assert.ok(mainContent.includes("{ key:'amblyopiaStrabismus', label:'Amblyopia/Strabismus' }"), 'main.js SETUP_FIELDS must include amblyopiaStrabismus');
 
-// renderer.js checks
-assert.ok(rendererContent.includes('name="amblyopiaStrabismus"'), 'renderer.js must render Amb/Strab checkbox in referral form');
-assert.ok(rendererContent.includes('Amb/Strab'), 'renderer.js must render Amb/Strab badge');
-assert.ok(rendererContent.includes('doctorAmblyopia:isAmbRef'), 'renderer.js must prefill doctorAmblyopia from referral');
-assert.ok(rendererContent.includes('doctorStrabismus:isAmbRef'), 'renderer.js must prefill doctorStrabismus from referral');
+// renderer.js checks (active referral form & setup/incomplete forms)
+assert.ok(rendererContent.includes('name="Amblyopia/Strabismus"'), 'renderer.js must render Amb/Strab checkbox in referral form');
+assert.ok(rendererContent.includes('name="amblyopiaStrabismus"'), 'renderer.js must render Amb/Strab field in setup/incomplete forms');
+assert.ok(rendererContent.includes('Amb/Strab'), 'renderer.js must render Amb/Strab label');
 
-// ux-pages.js checks
+// ux-pages.js checks (active list badge & referral drawer prefill)
 assert.ok(uxPagesContent.includes('isAmbPill'), 'ux-pages.js must define isAmbPill helper');
 assert.ok(uxPagesContent.includes("['Amblyopia / Strabismus', T(r['Amblyopia/Strabismus'] || 'No')]"), 'ux-pages.js must display Amb/Strab in referral drawer info');
 assert.ok(uxPagesContent.includes("doctorAmblyopia: isAmb"), 'ux-pages.js must prefill doctorAmblyopia when starting initial from referral drawer');
+assert.ok(uxPagesContent.includes("doctorStrabismus: isAmb"), 'ux-pages.js must prefill doctorStrabismus when starting initial from referral drawer');
 assert.ok(uxPagesContent.includes("['amblyopiaStrabismus', 'Amblyopia / Strabismus']"), 'ux-pages.js must show Amblyopia/Strabismus in setup drawer');
 assert.ok(uxPagesContent.includes("['Amblyopia / Strabismus', T(r.amblyopiaStrabismus || 'No')]"), 'ux-pages.js must show Amblyopia/Strabismus in incomplete drawer');
 
