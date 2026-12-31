@@ -11,9 +11,10 @@
   const initialContactDefaults = Object.freeze(['parentName', 'phone', 'email']);
   // Keep appointments, concerns, diagnoses and payment card details per patient.
   const privateCardFields = Object.freeze(['cardType','cardNumber','cardExpiration','cardholderName','cardZip','cardCode']);
-  function makeSibling(source) {
+  function makeSibling(source, activeSource) {
     const src = source || {};
-    const entry = { scriptVariant: src.scriptVariant || 'standard' };
+    const active = activeSource || src;
+    const entry = { scriptVariant: active.scriptVariant || 'standard' };
     for (const key of sharedFields) entry[key] = src[key] || '';
     for (const key of initialContactDefaults) entry[key] = src[key] || '';
     return entry;

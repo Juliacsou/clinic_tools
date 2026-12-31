@@ -296,6 +296,11 @@ function createHtmlBackedInitialDom() {
       const tab = familyTabs.find((t) => Number(t.dataset.familyIndex) === index);
       assert.ok(tab, `Family tab ${index} must exist`);
       tab.onclick();
+    },
+    clickScriptVariant(variant) {
+      const btn = scriptButtons.find((b) => b.dataset.scriptVariant === variant);
+      assert.ok(btn, `Script variant button ${variant} must exist`);
+      btn.onclick();
     }
   };
 }
@@ -549,6 +554,8 @@ function createHtmlBackedInitialDom() {
     //    - adding Member 4 (even while on Member 2's tab!) copies Member 1's CURRENT contacts
     // =========================================================================
     dom.clickTab(0);
+    dom.clickScriptVariant('amblyopia');
+    assert.equal(dom.get('scriptVariant').value, 'amblyopia');
     dom.set('parentName', 'Ana River Updated');
     dom.set('phone', '555-9001');
     dom.set('email', 'ana.updated@example.invalid');
@@ -556,15 +563,20 @@ function createHtmlBackedInitialDom() {
     dom.set('date', '04/21/2026');
 
     dom.clickTab(1);
+    dom.clickScriptVariant('concussion');
+    assert.equal(dom.get('scriptVariant').value, 'concussion');
     assert.equal(dom.get('parentName').value, 'Bruno River', 'Editing Member 1 must NOT overwrite Member 2 Parent Name');
     assert.equal(dom.get('phone').value, '555-2002', 'Editing Member 1 must NOT overwrite Member 2 Phone');
     assert.equal(dom.get('email').value, 'bruno.river@example.invalid', 'Editing Member 1 must NOT overwrite Member 2 Email');
     assert.equal(dom.get('referralSource').value, 'Dr. Shared Ref', 'Shared Referral Source must still synchronize');
     assert.equal(dom.get('date').value, '04/21/2026', 'Shared Date must still synchronize');
 
-    // While standing on Member 2's tab, add Member 4 -> must copy Member 1's CURRENT contacts!
+    // While standing on Member 2's tab (concussion), add Member 4:
+    // - scriptVariant MUST be inherited from the active patient (Member 2 -> concussion)
+    // - Parent Name, Phone, and Email MUST still come from the first patient (Member 1)
     dom.id('addInitialSibling').onclick();
     assert.equal(dom.tabs().length, 4);
+    assert.equal(dom.get('scriptVariant').value, 'concussion', 'Member 4 must inherit scriptVariant from active Member 2');
     assert.equal(dom.get('parentName').value, 'Ana River Updated', 'Member 4 must copy current Parent Name from first patient');
     assert.equal(dom.get('phone').value, '555-9001', 'Member 4 must copy current Phone from first patient');
     assert.equal(dom.get('email').value, 'ana.updated@example.invalid', 'Member 4 must copy current Email from first patient');

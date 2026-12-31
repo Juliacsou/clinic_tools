@@ -642,7 +642,7 @@ function renderInitialForm(prefill = {}, context = {}) {
       if (family.patients.length >= 8) { showToast('Maximum of eight patients per family.', 'error'); return; }
       ensureCoherentAdminFields();
       saveActiveSibling(family);
-      const sibling = InitialFamily.makeSibling(family.patients[0]);
+      const sibling = InitialFamily.makeSibling(family.patients[0], family.patients[family.index]);
       family.patients.push(sibling);
       family.index = family.patients.length - 1;
       renderInitialForm(sibling, { ...context, familySession: family });

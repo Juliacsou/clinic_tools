@@ -95,6 +95,24 @@ assert.equal(sibling4Base.phone, '555-0999');
 assert.equal(sibling4Base.email, 'updated@example.test');
 assert.equal(sibling4Base.date, '10/25/2026');
 assert.equal(sibling4Base.referralSource, 'Dr. Referral');
+assert.equal(sibling4Base.scriptVariant, 'standard');
+
+// When adding a sibling from an active 2nd member with a different scriptVariant,
+// scriptVariant is inherited from the active member while contacts still come from the 1st member
+const activeSecondWithConcussion = {
+  ...syncedFromSecond[1],
+  parentName: 'Second Parent Only',
+  phone: '555-8888',
+  email: 'second@example.test',
+  scriptVariant: 'concussion'
+};
+const siblingFromSecond = Family.makeSibling(syncedFromSecond[0], activeSecondWithConcussion);
+assert.equal(siblingFromSecond.scriptVariant, 'concussion', 'New sibling must inherit scriptVariant from the active patient');
+assert.equal(siblingFromSecond.parentName, 'Parent Updated', 'New sibling must still copy Parent Name from the first patient');
+assert.equal(siblingFromSecond.phone, '555-0999', 'New sibling must still copy Phone from the first patient');
+assert.equal(siblingFromSecond.email, 'updated@example.test', 'New sibling must still copy Email from the first patient');
+assert.equal(siblingFromSecond.date, '10/25/2026');
+assert.equal(siblingFromSecond.referralSource, 'Dr. Referral');
 
 // Patient-specific fields and validation rules remain intact
 assert.equal(syncedFromSecond[0].patientName, 'Child One');
