@@ -125,6 +125,12 @@ function renderInitialSuccess(data, pdf, trackingRes, setupRes = null, setupErro
   document.getElementById('paymentHomeSuccess').onclick = renderInitialLanding;
 }
 
+function setupRecordHasColumn(r, key) {
+  if (!r || typeof r !== 'object') return false;
+  if (r._presentColumns && typeof r._presentColumns === 'object') return Boolean(r._presentColumns[key]);
+  return key in r;
+}
+
 function setupRecordToForm(r, extra = {}) {
   const isAmb = String(r.amblyopiaStrabismus || '').toLowerCase() === 'yes';
   const base = {
@@ -137,9 +143,13 @@ function setupRecordToForm(r, extra = {}) {
   };
   const merged = { ...base, ...(extra || {}) };
   for (const k of ADMIN_FIELD_KEYS) {
-    merged[k] = (r[k] !== undefined && r[k] !== '') ? r[k] : (extra?.[k] || '');
+    merged[k] = setupRecordHasColumn(r, k) ? String(r[k] ?? '') : String(extra?.[k] || '');
   }
-  if (!merged.examDoctor && merged.doctor) merged.examDoctor = merged.doctor;
+  if (setupRecordHasColumn(r, 'examDoctor')) {
+    if (!merged.examDoctor) merged.doctor = '';
+  } else if (!merged.examDoctor && merged.doctor) {
+    merged.examDoctor = merged.doctor;
+  }
   return merged;
 }
 

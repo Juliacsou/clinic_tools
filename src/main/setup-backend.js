@@ -106,7 +106,7 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
 
   async function migrateSetupWorkbook() {
     const filePath = paths.setupWorkbookPath();
-    if (!fs.existsSync(filePath)) return false;
+    if (!fs.existsSync(filePath)) return { migrated: false, addedColumns: [] };
     return WorkbookIO.withFileLock(filePath, async () => {
       const beforeHash = WorkbookIO.fileSha256(filePath);
       const wb = new ExcelJS.Workbook();
@@ -123,7 +123,7 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
         }
       }
       const styleSourceCol = last;
-      let changed = false;
+      const addedColumns = [];
       for (const colDef of SETUP_MIGRATABLE_COLUMNS) {
         if (existingHeaders.has(colDef.label)) continue;
         last += 1;
@@ -132,9 +132,9 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
         if (prevStyle) ws.getCell(1, last).style = JSON.parse(JSON.stringify(prevStyle));
         ws.getColumn(last).width = colDef.width;
         existingHeaders.add(colDef.label);
-        changed = true;
+        addedColumns.push(colDef.label);
       }
-      if (!changed) return false;
+      if (!addedColumns.length) return { migrated: false, addedColumns: [] };
       await WorkbookIO.safeWriteWorkbook(filePath, wb, {
         backupFn: () => backupSetupWorkbook(),
         beforeHash,
@@ -148,7 +148,7 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
           }
         }
       });
-      return true;
+      return { migrated: true, addedColumns };
     });
   }
 
@@ -198,8 +198,11 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
       throw new Error(`The selected New Patient Setup Excel workbook could not be found: ${st.workbookPath}. Choose another file or switch back to the built-in workbook in Settings.`);
     }
     let migrated = false;
+    let migratedColumns = new Set();
     if (forWrite) {
-      migrated = await migrateSetupWorkbook();
+      const migRes = await migrateSetupWorkbook();
+      migrated = !!migRes.migrated;
+      migratedColumns = new Set(migRes.addedColumns || []);
     }
     const filePath = st.workbookPath;
     const fileHash = WorkbookIO.fileSha256(filePath);
@@ -220,15 +223,18 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
       const missing = SETUP_FIELDS.filter(f => !headerMap[f.label]).map(f => f.label);
       if (missing.length) throw new Error(`New Patient Setup workbook is missing columns: ${missing.join(', ')}.`);
     }
-    return { wb, ws, headerMap, filePath, fileHash, migrated };
+    return { wb, ws, headerMap, filePath, fileHash, migrated, migratedColumns };
   }
 
   function setupRowToRecord(ws, headerMap, r, fileHash = '') {
     const rec = { _row: r };
+    const presentColumns = {};
     for (const f of SETUP_FIELDS) {
       const col = headerMap[f.label];
+      presentColumns[f.key] = Boolean(col);
       rec[f.key] = col ? initialPlainValue(ws.getCell(r, col).value, SETUP_DATE_KEYS.has(f.key)) : '';
     }
+    rec._presentColumns = presentColumns;
     rec._state = setupState(rec);
     rec._fileHash = fileHash;
     rec._recordHash = WorkbookIO.computeRecordHash(rec);
@@ -258,7 +264,7 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
   async function appendSetupRecord(data) {
     const targetPath = paths.setupWorkbookPath();
     return WorkbookIO.withFileLock(targetPath, async () => {
-      const { wb, ws, headerMap, filePath, fileHash } = await loadSetupWorkbook({ forWrite: true });
+      const { wb, ws, headerMap, filePath, fileHash, migratedColumns } = await loadSetupWorkbook({ forWrite: true });
       // Prevent accidental duplicates when a save is retried, without falsely merging
       // patients who share a name or have missing dates of birth.
       const matches = [];
@@ -287,8 +293,11 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
             updated = true;
           }
         }
+        // Only backfill administrative columns when the column did not exist before this save (legacy migration).
+        // If the column already existed and is blank, treat it as intentionally empty/cleared and never resurrect it on retry.
         for (const f of SETUP_FIELDS) {
           if (!SETUP_ADMIN_KEYS.includes(f.key)) continue;
+          if (!migratedColumns.has(f.label)) continue;
           if (!headerMap[f.label] || !hasValue(data[f.key])) continue;
           const cell = ws.getCell(r, headerMap[f.label]);
           if (!hasValue(cell.value)) {
@@ -386,11 +395,16 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
       const oldSig = SetupFormStore.setupFormSignature(oldRec);
       const newSig = SetupFormStore.setupFormSignature(newRec);
       const needsRelink = oldSig !== newSig;
+      const updatedAdminKeys = SETUP_ADMIN_KEYS.filter((k) => k in data);
+      const needsSidecarLock = needsRelink || (updatedAdminKeys.length > 0 && fs.existsSync(paths.setupFormDataPath()));
 
       const doWriteAndRelink = async () => {
         if (needsRelink) {
           // Validate sidecar store (corruption, collisions, ambiguity) BEFORE modifying Excel
           await SetupFormStore.assertRelinkSafe(paths.setupFormDataPath(), oldRec, newRec);
+        } else if (updatedAdminKeys.length > 0 && fs.existsSync(paths.setupFormDataPath())) {
+          // Validate sidecar store integrity before mutating Excel
+          await SetupFormStore.readSetupFormStore(paths.setupFormDataPath());
         }
         const writeRes = await WorkbookIO.safeWriteWorkbook(filePath, wb, {
           backupFn: () => backupSetupWorkbook(),
@@ -401,6 +415,29 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
         });
         if (needsRelink) {
           await SetupFormStore.relinkSetupFormEntry(paths.setupFormDataPath(), oldRec, newRec, { backupDir: paths.setupBackupsDir() });
+        }
+        // Keep any existing sidecar formData in sync when administrative fields are explicitly updated/cleared via Setup edit.
+        if (updatedAdminKeys.length > 0 && fs.existsSync(paths.setupFormDataPath())) {
+          const existingSidecar = await SetupFormStore.getSetupFormEntry(paths.setupFormDataPath(), newRec);
+          if (existingSidecar && typeof existingSidecar === 'object') {
+            const patchedForm = { ...existingSidecar };
+            for (const k of updatedAdminKeys) {
+              patchedForm[k] = data[k] === null || data[k] === undefined ? '' : String(data[k]);
+            }
+            if ('examDoctor' in data) {
+              const nextDoc = String(data.examDoctor || '').trim();
+              const nextExamType = String(newRec.examType || '').trim().toLowerCase();
+              const isYoung = nextExamType === 'young child' || nextExamType === 'low functioning';
+              if (!nextDoc || isYoung) patchedForm.doctor = '';
+              else if (patchedForm.devExamType || patchedForm.devExamDate || patchedForm.devExamTime || patchedForm.parentMeetingDate || patchedForm.parentMeetingTime || patchedForm.doctor) {
+                patchedForm.doctor = nextDoc;
+              }
+            }
+            await SetupFormStore.saveSetupFormEntry(paths.setupFormDataPath(), newRec, patchedForm, {
+              backupDir: paths.setupBackupsDir(),
+              previousSignature: oldSig
+            });
+          }
         }
         const savedRec = setupRowToRecord(ws, headerMap, r, writeRes.fileHash);
         return {
@@ -413,7 +450,7 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
         };
       };
 
-      if (needsRelink) {
+      if (needsSidecarLock) {
         return WorkbookIO.withFileLock(paths.setupFormDataPath(), doWriteAndRelink);
       }
       return doWriteAndRelink();

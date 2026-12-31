@@ -682,6 +682,100 @@ function createInteractiveDomStub() {
     assert.ok(youngPdfText.includes('Young Child'));
     assert.equal(youngPdfText.includes('Administrative Information'), false);
 
+    // ------------------------------------------------------------------
+    // 9. Clearing administrative fields vs legacy missing columns + repeated save backfill
+    // ------------------------------------------------------------------
+    // 9a. Clear Birth Sex, Scheduling Notes, Exam Doctor, and PC Type via Setup update on Adult VIP
+    const adultLatest = await ipc.invoke('setup:get', rAdult._row);
+    assert.equal(adultLatest._presentColumns.birthSex, true);
+    assert.equal(adultLatest._presentColumns.schedulingNotes, true);
+    assert.equal(adultLatest._presentColumns.examDoctor, true);
+    assert.equal(adultLatest._presentColumns.pcTypeRequest, true);
+    await ipc.invoke('setup:update', adultLatest._row, {
+      birthSex: '',
+      schedulingNotes: '',
+      examDoctor: '',
+      pcTypeRequest: ''
+    }, { expectedFileHash: adultLatest._fileHash, expectedRecordHash: adultLatest._recordHash, expectedIdentity: adultLatest._identity });
+
+    const adultCleared = await ipc.invoke('setup:get', adultLatest._row);
+    const adultClearedSidecar = await ipc.invoke('setup:get-form-data', adultLatest._row);
+    assert.equal(adultCleared.birthSex, '');
+    assert.equal(adultCleared.schedulingNotes, '');
+    assert.equal(adultCleared.examDoctor, '');
+    assert.equal(adultCleared.pcTypeRequest, '');
+    assert.equal(adultClearedSidecar.birthSex, '', 'Sidecar must reflect cleared birthSex');
+    assert.equal(adultClearedSidecar.schedulingNotes, '', 'Sidecar must reflect cleared schedulingNotes');
+    assert.equal(adultClearedSidecar.examDoctor, '', 'Sidecar must reflect cleared examDoctor');
+    assert.equal(adultClearedSidecar.doctor, '', 'Sidecar official doctor must also clear when examDoctor cleared');
+    assert.equal(adultClearedSidecar.pcTypeRequest, '', 'Sidecar must reflect cleared pcTypeRequest');
+
+    // Even if a stale sidecar object still had old values, _presentColumns prevents resurrection in BOTH setupRecordToForm and openSetupDrawer
+    const staleSidecar = {
+      ...adultVip,
+      birthSex: 'Female',
+      schedulingNotes: 'STALE-GHOST-NOTE',
+      examDoctor: 'Dr. Chi',
+      doctor: 'Dr. Chi',
+      pcTypeRequest: 'Virtual Requested'
+    };
+    const reopenedCleared = uiSandbox.setupRecordToForm(adultCleared, staleSidecar);
+    assert.equal(reopenedCleared.birthSex, '', 'Reopen must NOT resurrect cleared birthSex from stale sidecar');
+    assert.equal(reopenedCleared.schedulingNotes, '', 'Reopen must NOT resurrect cleared schedulingNotes from stale sidecar');
+    assert.equal(reopenedCleared.examDoctor, '', 'Reopen must NOT resurrect cleared examDoctor from stale sidecar');
+    assert.equal(reopenedCleared.doctor, '', 'Reopen must NOT resurrect official doctor when examDoctor cleared in Excel');
+    assert.equal(reopenedCleared.pcTypeRequest, '', 'Reopen must NOT resurrect cleared pcTypeRequest from stale sidecar');
+
+    // Verify openSetupDrawer does NOT resurrect stale sidecar values when columns exist in Excel
+    let staleDrawer = null;
+    const staleUxSandbox = {
+      ...uxSandbox,
+      window: {
+        ...uxSandbox.window,
+        clinicAPI: {
+          getSetup: async () => adultCleared,
+          getSetupFormData: async () => staleSidecar
+        },
+        UX: {
+          ...uxSandbox.window.UX,
+          openDrawer(cfg) { staleDrawer = cfg; }
+        }
+      }
+    };
+    vm.runInNewContext(uxPagesSrc, staleUxSandbox);
+    await staleUxSandbox.window.renderSetupSidePanel(adultCleared._row);
+    const clearedInfoHtml = staleDrawer.tabs.find((t) => t.key === 'info').html;
+    const clearedCheckHtml = staleDrawer.tabs.find((t) => t.key === 'checklist').html;
+    assert.equal(clearedCheckHtml.includes('STALE-GHOST-NOTE'), false, 'Setup drawer Checklist must not resurrect cleared Scheduling Notes');
+    assert.equal(clearedInfoHtml.includes('STALE-GHOST-NOTE'), false, 'Setup drawer Copy details must not resurrect cleared Scheduling Notes');
+    assert.equal(clearedInfoHtml.includes('data-copy="birthSex"'), false, 'Cleared Birth Sex must not show copy button or stale value');
+    assert.equal(clearedInfoHtml.includes('data-copy="examDoctor"'), false, 'Cleared Exam Doctor must not show copy button or stale value');
+    assert.equal(clearedInfoHtml.includes('data-copy="pcTypeRequest"'), false, 'Cleared PC Type must not show copy button or stale value');
+
+    // 9b. Repeated save via setup:add-from-initial MUST NOT backfill/resurrect intentionally cleared fields
+    const retryRes = await ipc.invoke('setup:add-from-initial', adultVip);
+    assert.equal(retryRes.existing, true);
+    const adultAfterRetry = await ipc.invoke('setup:get', adultCleared._row);
+    assert.equal(adultAfterRetry.birthSex, '', 'Repeated save must not resurrect cleared birthSex');
+    assert.equal(adultAfterRetry.schedulingNotes, '', 'Repeated save must not resurrect cleared schedulingNotes');
+    assert.equal(adultAfterRetry.examDoctor, '', 'Repeated save must not resurrect cleared examDoctor');
+    assert.equal(adultAfterRetry.pcTypeRequest, '', 'Repeated save must not resurrect cleared pcTypeRequest');
+
+    // 9c. Contrast with a genuinely legacy 20-col record (_presentColumns[k] === false): sidecar fallback works on read, and migrating save backfills newly added column
+    const legacyOnlyRec = {
+      ...adultCleared,
+      _presentColumns: {
+        ...adultCleared._presentColumns,
+        birthSex: false,
+        schedulingNotes: false,
+        examDoctor: false,
+        pcTypeRequest: false
+      }
+    };
+    const reopenedLegacyFallback = uiSandbox.setupRecordToForm(legacyOnlyRec, staleSidecar);
+    assert.equal(reopenedLegacyFallback.birthSex, 'Female', 'Legacy record missing column may still read sidecar value');
+    assert.equal(reopenedLegacyFallback.examDoctor, 'Dr. Chi', 'Legacy record missing column may still read sidecar doctor');
+
     console.log('Stage 1 administrative fields, legacy migration, Schedule Incomplete handoff, family independence, Setup copy UI, and script/PDF preservation: PASS');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

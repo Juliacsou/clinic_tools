@@ -410,11 +410,14 @@
     let r, extra = null;
     try { [r, extra] = await Promise.all([api().getSetup(rowNumber), api().getSetupFormData(rowNumber)]); } catch (e) { showToast(errorMessage(e), 'error'); return; }
     if (!r) { showToast('Patient not found.', 'error'); return; }
-    const adminVal = (k) => (r[k] !== undefined && String(r[k]).trim() !== '') ? String(r[k]).trim() : String(extra?.[k] || '').trim();
+    const hasCol = (k) => (r._presentColumns ? Boolean(r._presentColumns[k]) : (k in r));
+    const adminVal = (k) => (hasCol(k) ? String(r[k] ?? '').trim() : String(extra?.[k] || '').trim());
     const firstName = adminVal('firstName');
     const lastName = adminVal('lastName');
     const birthSex = adminVal('birthSex');
-    const examDoctor = adminVal('examDoctor') || String(extra?.doctor || '').trim();
+    const examDoctor = hasCol('examDoctor')
+      ? String(r.examDoctor ?? '').trim()
+      : (String(extra?.examDoctor || extra?.doctor || '').trim());
     const visionTherapist = adminVal('visionTherapist');
     const pcTypeRequest = adminVal('pcTypeRequest');
     const schedulingNotes = adminVal('schedulingNotes');
