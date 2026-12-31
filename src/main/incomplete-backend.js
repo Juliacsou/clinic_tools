@@ -4,6 +4,7 @@ const fs = require('fs');
 const ExcelJS = require('exceljs');
 const WorkbookSettings = require('../workbook-settings');
 const WorkbookIO = require('../workbook-io');
+const { resolveAuditActor, ensureColumnsOnRow } = require('./audit-user');
 const {
   normalizeHeader,
   hasValue,
@@ -19,8 +20,18 @@ const INCOMPLETE_HEADERS = [
   'Date', 'Patient Name', 'Age', 'DOB', 'Parent Name', 'Phone', 'Email', 'Grade',
   'Referral Source', 'Amblyopia/Strabismus', 'Status', 'Comments', 'Last Updated', 'Form Data JSON'
 ];
+const INCOMPLETE_AUDIT_COLUMNS = [
+  { key: 'createdBy', label: 'Created By', width: 16 },
+  { key: 'createdAt', label: 'Created At', width: 20 },
+  { key: 'willNotScheduleBy', label: 'Will Not Schedule By', width: 20 },
+  { key: 'willNotScheduleAt', label: 'Will Not Schedule At', width: 20 },
+  { key: 'scheduledBy', label: 'Scheduled By', width: 16 },
+  { key: 'scheduledAt', label: 'Scheduled At', width: 20 },
+  { key: 'noAnswerBy', label: 'No Answer By', width: 16 },
+  { key: 'noAnswerAt', label: 'No Answer At', width: 20 }
+];
 
-function registerIncompleteBackend({ ipcMain, dialog, shell, getMainWindow, paths, queueWrite, markMatchingReferralScheduled }) {
+function registerIncompleteBackend({ ipcMain, dialog, shell, getMainWindow, paths, queueWrite, markMatchingReferralScheduled, userSession }) {
   async function backupIncompleteWorkbook() {
     return createWorkbookBackup(paths.incompleteWorkbookPath(), paths.incompleteBackupsDir(), 'Schedule_Incomplete');
   }
@@ -130,6 +141,9 @@ function registerIncompleteBackend({ ipcMain, dialog, shell, getMainWindow, path
     if (forWrite) {
       await ensureIncompleteAmblyopiaColumn(wb, ws, headerMap);
       if (needFollowUp) ensureIncompleteFollowUpColumnInMemory(ws, headerMap);
+      ensureColumnsOnRow(ws, 1, headerMap, INCOMPLETE_AUDIT_COLUMNS, {
+        styleCol: headerMap['Form Data JSON'] || headerMap['Comments'] || 1
+      });
     }
     return { wb, ws, headerMap, filePath, fileHash };
   }
@@ -159,6 +173,9 @@ function registerIncompleteBackend({ ipcMain, dialog, shell, getMainWindow, path
       followUpNotes: headerMap[INCOMPLETE_FOLLOWUP_HEADER] ? val(INCOMPLETE_FOLLOWUP_HEADER) : '',
       formData
     };
+    for (const col of INCOMPLETE_AUDIT_COLUMNS) {
+      rec[col.key] = val(col.label);
+    }
     rec._fileHash = fileHash;
     rec._recordHash = WorkbookIO.computeRecordHash(rec);
     rec._identity = {
@@ -198,6 +215,7 @@ function registerIncompleteBackend({ ipcMain, dialog, shell, getMainWindow, path
   async function appendIncompleteRecord(formData, comments = '') {
     const targetPath = paths.incompleteWorkbookPath();
     return WorkbookIO.withFileLock(targetPath, async () => {
+      const actor = resolveAuditActor(userSession);
       const { wb, ws, headerMap, filePath, fileHash } = await loadIncompleteWorkbook({ forWrite: true });
       const name = String(formData.patientName || '').trim();
       if (!name) throw new Error('Patient Name is required.');
@@ -238,6 +256,10 @@ function registerIncompleteBackend({ ipcMain, dialog, shell, getMainWindow, path
         cell.value = values[h] ?? null;
         if (['Date', 'DOB'].includes(h) && cell.value instanceof Date) cell.numFmt = 'mm/dd/yyyy';
       }
+      if (actor.user) {
+        if (headerMap['Created By']) ws.getCell(r, headerMap['Created By']).value = actor.user;
+        if (headerMap['Created At']) ws.getCell(r, headerMap['Created At']).value = actor.at;
+      }
       await writeIncompleteWorkbook(wb, { filePath, beforeHash: fileHash });
       return { rowNumber: r, workbookPath: filePath, worksheet: ws.name };
     });
@@ -246,6 +268,7 @@ function registerIncompleteBackend({ ipcMain, dialog, shell, getMainWindow, path
   async function updateIncompleteRecord(rowNumber, patch = {}, guardArg) {
     const targetPath = paths.incompleteWorkbookPath();
     return WorkbookIO.withFileLock(targetPath, async () => {
+      const actor = resolveAuditActor(userSession);
       const { wb, ws, headerMap, filePath, fileHash } = await loadIncompleteWorkbook({ forWrite: true, needFollowUp: patch.followUpNotes !== undefined });
       const r = Number(rowNumber);
       if (!Number.isInteger(r) || r < 2 || r > ws.rowCount || !hasValue(ws.getCell(r, headerMap['Patient Name']).value)) {
@@ -262,11 +285,25 @@ function registerIncompleteBackend({ ipcMain, dialog, shell, getMainWindow, path
         ? WorkbookIO.stripSensitivePaymentData({ ...fallback, ...current.formData, ...patch.formData })
         : WorkbookIO.stripSensitivePaymentData(current.formData);
       const set = (h, v) => { ws.getCell(r, headerMap[h]).value = v === undefined ? null : v; };
+      const prevStatusNorm = normalizeHeader(current.status);
       if (patch.status !== undefined) {
         if (!['Follow-up', 'No Answer', 'Scheduled', 'Will Not Schedule', 'Incomplete'].includes(patch.status)) {
           throw new Error('Invalid Schedule Incomplete status.');
         }
         set('Status', patch.status);
+        const nextStatusNorm = normalizeHeader(patch.status);
+        if (actor.user && nextStatusNorm !== prevStatusNorm) {
+          if (nextStatusNorm === 'will not schedule') {
+            set('Will Not Schedule By', actor.user);
+            set('Will Not Schedule At', actor.at);
+          } else if (nextStatusNorm === 'scheduled') {
+            set('Scheduled By', actor.user);
+            set('Scheduled At', actor.at);
+          } else if (nextStatusNorm === 'no answer') {
+            set('No Answer By', actor.user);
+            set('No Answer At', actor.at);
+          }
+        }
       }
       if (patch.comments !== undefined) set('Comments', patch.comments);
       if (patch.followUpNotes !== undefined) set(INCOMPLETE_FOLLOWUP_HEADER, patch.followUpNotes);
@@ -347,4 +384,4 @@ function registerIncompleteBackend({ ipcMain, dialog, shell, getMainWindow, path
   });
 }
 
-module.exports = { registerIncompleteBackend, INCOMPLETE_HEADERS, INCOMPLETE_AMBLYOPIA_HEADER };
+module.exports = { registerIncompleteBackend, INCOMPLETE_HEADERS, INCOMPLETE_AMBLYOPIA_HEADER, INCOMPLETE_AUDIT_COLUMNS };
