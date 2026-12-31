@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld('clinicAPI', {
   chooseReferralPdfs: () => ipcRenderer.invoke('pdf:choose'),
   attachReferralPdfs: (rowNumber, pdfSourcePaths, guard) => ipcRenderer.invoke('referrals:attach-pdf', rowNumber, pdfSourcePaths, guard),
   openReferralPdf: (rowNumber, fileIndex = 0) => ipcRenderer.invoke('pdf:open', rowNumber, fileIndex),
+  getCurrentUser: () => ipcRenderer.invoke('app:get-current-user'),
+  setCurrentUser: (name) => ipcRenderer.invoke('app:set-current-user', name),
   getDataLocation: () => ipcRenderer.invoke('app:data-location'),
   chooseDataLocation: () => ipcRenderer.invoke('app:choose-data-location'),
 

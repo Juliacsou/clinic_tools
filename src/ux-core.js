@@ -441,10 +441,109 @@
     return !!(examA && examB && examA === examB && typeA && typeB && typeA === typeB && ageA && ageB && ageA === ageB);
   }
 
+  /* ------------------------------------------------------------------ session user */
+  const SESSION_USERS = ['Julia', 'Jessica'];
+  let activeSessionUser = null;
+
+  function renderActiveUserBadge(user) {
+    activeSessionUser = user || null;
+    const btn = $('#activeUserBtn');
+    const nameEl = $('#activeUserName');
+    if (!btn || !nameEl) return;
+    if (activeSessionUser) {
+      nameEl.textContent = activeSessionUser;
+      btn.hidden = false;
+      btn.setAttribute('aria-label', `Active user: ${activeSessionUser}. Click to switch user.`);
+    } else {
+      nameEl.textContent = '';
+      btn.hidden = true;
+    }
+  }
+
+  function openUserPicker({ required = false, onSelected = null } = {}) {
+    const root = $('#userGateRoot');
+    if (!root) return;
+    const title = required ? 'Who is using Clinic Tools?' : 'Switch active user';
+    const sub = required
+      ? 'Select your name to start this session.'
+      : `Currently signed in as ${activeSessionUser || '—'} for this session.`;
+    const choicesHtml = SESSION_USERS.map((name) => {
+      const isCur = !required && activeSessionUser === name;
+      return `<button type="button" class="user-choice-btn${isCur ? ' is-current' : ''}" data-pick-user="${esc(name)}"><span>${esc(name)}</span>${isCur ? '<small>Current</small>' : ''}</button>`;
+    }).join('');
+    root.innerHTML = `<div class="user-gate-backdrop"><div class="user-gate-card" role="dialog" aria-modal="true" aria-labelledby="userGateTitle"><img class="user-gate-logo" src="clinic-logo.png" alt="Visual Health & Learning Center"><h1 id="userGateTitle">${esc(title)}</h1><p>${esc(sub)}</p><div class="user-gate-choices">${choicesHtml}</div><div class="field-error" id="userGateErr" hidden></div>${required ? '' : '<div class="user-gate-foot"><button type="button" class="btn" id="userGateCancel">Cancel</button></div>'}</div></div>`;
+
+    const close = () => {
+      document.removeEventListener('keydown', onKey, true);
+      root.innerHTML = '';
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!required) close();
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
+
+    $$('[data-pick-user]', root).forEach((btn) => {
+      btn.onclick = async () => {
+        const chosen = btn.dataset.pickUser;
+        const buttons = $$('button', root);
+        buttons.forEach((b) => { b.disabled = true; });
+        try {
+          const res = await window.clinicAPI.setCurrentUser(chosen);
+          const nextUser = res?.user || chosen;
+          const changed = activeSessionUser && activeSessionUser !== nextUser;
+          renderActiveUserBadge(nextUser);
+          close();
+          if (!required && changed) showToast(`Switched active user to ${nextUser}.`);
+          if (typeof onSelected === 'function') onSelected(nextUser);
+        } catch (err) {
+          const errEl = $('#userGateErr', root);
+          if (errEl) { errEl.textContent = err?.message || String(err); errEl.hidden = false; }
+          buttons.forEach((b) => { b.disabled = false; });
+        }
+      };
+    });
+
+    const cancelBtn = $('#userGateCancel', root);
+    if (cancelBtn) cancelBtn.onclick = close;
+    if (!required) {
+      $('.user-gate-backdrop', root).addEventListener('mousedown', (e) => {
+        if (e.target.classList.contains('user-gate-backdrop')) close();
+      });
+    }
+  }
+
+  async function initSessionUser(onReady) {
+    const badgeBtn = $('#activeUserBtn');
+    if (badgeBtn) badgeBtn.onclick = () => openUserPicker({ required: false });
+    let current = null;
+    try {
+      const state = await window.clinicAPI.getCurrentUser();
+      current = state && state.user ? state.user : null;
+    } catch {
+      current = null;
+    }
+    if (current) {
+      renderActiveUserBadge(current);
+      if (typeof onReady === 'function') onReady(current);
+      return;
+    }
+    renderActiveUserBadge(null);
+    openUserPicker({ required: true, onSelected: () => { if (typeof onReady === 'function') onReady(activeSessionUser); } });
+  }
+
+  function getActiveUserName() {
+    return activeSessionUser;
+  }
+
   const UX = window.UX = {
     $, $$, ICON, ico, chip, baseName, setCollapsed, initShell, setHeader, setActiveNav,
     confirm: confirmDialog, askReason, openDrawer, closeDrawer, switchTab, markClean, renderList, loading, fatal,
-    showToast, copyToClipboard, enhanceLegacyButtons, rowGuard, isSamePaymentRecord, activeList: null
+    showToast, copyToClipboard, enhanceLegacyButtons, rowGuard, isSamePaymentRecord,
+    initSessionUser, openUserPicker, getActiveUserName, activeList: null
   };
 
   /* Replace the legacy presentation helpers that renderer.js still calls. */

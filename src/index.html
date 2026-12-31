@@ -55,6 +55,11 @@
         <button id="menuToggle" class="icon-btn" type="button" aria-label="Collapse or expand the menu" title="Collapse or expand the menu"></button>
         <div class="page-title" id="subbrand">Home</div>
         <div class="top-actions">
+          <button id="activeUserBtn" class="user-pill" type="button" title="Switch active user" hidden>
+            <span class="user-pill-dot" aria-hidden="true"></span>
+            <span id="activeUserName"></span>
+            <span class="user-pill-switch">Switch</span>
+          </button>
           <button id="homeBtn" class="btn btn-ghost" type="button" hidden>Home</button>
           <button id="primaryActionBtn" class="btn btn-primary" type="button" hidden></button>
         </div>
@@ -65,6 +70,7 @@
 
   <div id="drawerRoot"></div>
   <div id="dialogRoot"></div>
+  <div id="userGateRoot"></div>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
   <script src="us-dates.js"></script>

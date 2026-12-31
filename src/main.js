@@ -4,6 +4,7 @@ const { app, BrowserWindow, ipcMain, dialog, shell, clipboard } = require('elect
 const path = require('path');
 const { pathToFileURL } = require('url');
 const { createClinicPaths } = require('./main/paths');
+const { ALLOWED_USERS, createSessionUserStore } = require('./main/audit-user');
 const { registerReferralsBackend } = require('./main/referrals-backend');
 const { registerInitialBackend } = require('./main/initial-backend');
 const { registerCancellationsBackend } = require('./main/cancellations-backend');
@@ -15,6 +16,7 @@ const registerMonthlyBackend = require('./monthly-backend');
 
 let mainWindow;
 let writeQueue = Promise.resolve();
+const userSession = createSessionUserStore();
 
 function appRoot() {
   if (app.isPackaged) {
@@ -36,6 +38,11 @@ function queueWrite(fn) {
 const paths = createClinicPaths({ app, appRoot, dataDir });
 
 // Core app IPC handlers
+ipcMain.handle('app:get-current-user', async () => ({
+  user: userSession.getCurrentUser(),
+  allowedUsers: ALLOWED_USERS
+}));
+ipcMain.handle('app:set-current-user', async (_, name) => userSession.setCurrentUser(name));
 ipcMain.handle('app:data-location', async () => dataDir());
 ipcMain.handle('app:choose-data-location', () => queueWrite(async () => {
   const picker = await dialog.showOpenDialog(mainWindow, {
@@ -74,7 +81,7 @@ ipcMain.handle('app:copy-text', async (_, text) => {
 });
 
 // Domain backends
-const backendCtx = { ipcMain, dialog, shell, getMainWindow, paths, queueWrite };
+const backendCtx = { ipcMain, dialog, shell, getMainWindow, paths, queueWrite, userSession };
 const { markMatchingReferralScheduled } = registerReferralsBackend(backendCtx);
 registerInitialBackend(backendCtx);
 registerCancellationsBackend(backendCtx);

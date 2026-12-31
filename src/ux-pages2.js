@@ -680,6 +680,6 @@
   UX.initShell();
   UX.enhanceLegacyButtons();
   wireNavigation();
-  if (window.clinicAPI) window.renderDashboard();
+  if (window.clinicAPI) UX.initSessionUser(() => window.renderDashboard());
   else fatal(new Error('The local application bridge did not initialize. Please use the updated build.'));
 })();

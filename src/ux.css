@@ -454,3 +454,23 @@ tr.row:hover .row-go{background:#e3ebf5;color:var(--primary)}
 .setup-admin-pill span{display:block;font-size:11.5px;color:var(--ink-3);font-weight:600}
 .setup-admin-pill strong{display:block;font-size:13.5px;color:var(--ink);font-weight:650;margin-top:2px;overflow-wrap:anywhere}
 
+/* Stage 3: discreet active user indicator and startup selection screen (Julia / Jessica) */
+.user-pill{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 11px;border:1px solid #d2dce8;border-radius:999px;background:#f7fafe;color:var(--navy);font-size:12.5px;font-weight:650;cursor:pointer;white-space:nowrap;transition:background .12s,border-color .12s}
+.user-pill:hover{background:#eaf2fb;border-color:#b2c6df}
+.user-pill:focus-visible{outline:2px solid var(--sky);outline-offset:2px}
+.user-pill-dot{width:7px;height:7px;border-radius:50%;background:var(--ok);flex:none}
+.user-pill-switch{font-size:11.5px;font-weight:600;color:var(--ink-3);padding-left:5px;border-left:1px solid #d5dfec}
+.user-gate-backdrop{position:fixed;inset:0;z-index:300;background:rgba(15,35,62,.58);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:24px}
+.user-gate-card{width:100%;max-width:420px;background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:28px 26px 24px;box-shadow:0 22px 60px rgba(10,25,50,.28);text-align:center}
+.user-gate-logo{height:44px;width:auto;margin:0 auto 16px;display:block;object-fit:contain}
+.user-gate-card h1{margin:0 0 6px;font-size:20px;font-weight:700;color:var(--navy)}
+.user-gate-card p{margin:0 0 22px;font-size:13.5px;color:var(--ink-3);line-height:1.45}
+.user-gate-choices{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.user-choice-btn{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:84px;padding:14px 12px;border:1.5px solid #cbd7e6;border-radius:12px;background:#f9fbfe;color:var(--navy);font-size:16px;font-weight:700;cursor:pointer;transition:background .12s,border-color .12s,transform .08s,box-shadow .12s}
+.user-choice-btn:hover{background:#edf5fd;border-color:var(--primary);box-shadow:0 4px 14px rgba(23,52,92,.10);transform:translateY(-1px)}
+.user-choice-btn:focus-visible{outline:2px solid var(--sky);outline-offset:2px}
+.user-choice-btn.is-current{border-color:var(--primary);background:#eaf3fc}
+.user-choice-btn small{font-size:11.5px;font-weight:600;color:var(--ink-3)}
+.user-gate-foot{margin-top:16px;display:flex;justify-content:flex-end}
+
+
