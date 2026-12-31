@@ -128,7 +128,15 @@ const SETUP_OPTIONAL_HEADERS = Object.freeze([
   'Exam Doctor',
   'Vision Therapist',
   'PC Type / Request',
-  'Scheduling Notes'
+  'Scheduling Notes',
+  'Created By',
+  'Created At',
+  'Add Patient Crystal By',
+  'Add Patient Crystal At',
+  'Schedule Patient Crystal By',
+  'Schedule Patient Crystal At',
+  'Send Initial Email By',
+  'Send Initial Email At'
 ]);
 
 function validateSetupHeaders(rowHeaders, allLabels, optionalLabels = SETUP_OPTIONAL_HEADERS) {

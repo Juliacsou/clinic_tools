@@ -5,6 +5,7 @@ const ExcelJS = require('exceljs');
 const WorkbookSettings = require('../workbook-settings');
 const WorkbookIO = require('../workbook-io');
 const SetupFormStore = require('../setup-form-store');
+const { resolveAuditActor } = require('./audit-user');
 const {
   normalizeHeader,
   hasValue,
@@ -43,7 +44,15 @@ const SETUP_FIELDS = [
   { key: 'examDoctor', label: 'Exam Doctor' },
   { key: 'visionTherapist', label: 'Vision Therapist' },
   { key: 'pcTypeRequest', label: 'PC Type / Request' },
-  { key: 'schedulingNotes', label: 'Scheduling Notes' }
+  { key: 'schedulingNotes', label: 'Scheduling Notes' },
+  { key: 'createdBy', label: 'Created By' },
+  { key: 'createdAt', label: 'Created At' },
+  { key: 'addPatientCrystalBy', label: 'Add Patient Crystal By' },
+  { key: 'addPatientCrystalAt', label: 'Add Patient Crystal At' },
+  { key: 'schedulePatientCrystalBy', label: 'Schedule Patient Crystal By' },
+  { key: 'schedulePatientCrystalAt', label: 'Schedule Patient Crystal At' },
+  { key: 'sendInitialEmailBy', label: 'Send Initial Email By' },
+  { key: 'sendInitialEmailAt', label: 'Send Initial Email At' }
 ];
 const SETUP_DATE_KEYS = new Set(['initialContactDate', 'dob', 'examDate', 'parentMeetingDate', 'scheduledOn']);
 const SETUP_MIGRATABLE_COLUMNS = [
@@ -55,9 +64,28 @@ const SETUP_MIGRATABLE_COLUMNS = [
   { label: 'Exam Doctor', width: 18 },
   { label: 'Vision Therapist', width: 22 },
   { label: 'PC Type / Request', width: 22 },
-  { label: 'Scheduling Notes', width: 36 }
+  { label: 'Scheduling Notes', width: 36 },
+  { label: 'Created By', width: 16 },
+  { label: 'Created At', width: 20 },
+  { label: 'Add Patient Crystal By', width: 20 },
+  { label: 'Add Patient Crystal At', width: 20 },
+  { label: 'Schedule Patient Crystal By', width: 24 },
+  { label: 'Schedule Patient Crystal At', width: 24 },
+  { label: 'Send Initial Email By', width: 20 },
+  { label: 'Send Initial Email At', width: 20 }
 ];
 const SETUP_ADMIN_KEYS = ['firstName', 'lastName', 'birthSex', 'examDoctor', 'visionTherapist', 'pcTypeRequest', 'schedulingNotes'];
+const SETUP_AUDIT_KEYS = new Set([
+  'createdBy', 'createdAt',
+  'addPatientCrystalBy', 'addPatientCrystalAt',
+  'schedulePatientCrystalBy', 'schedulePatientCrystalAt',
+  'sendInitialEmailBy', 'sendInitialEmailAt'
+]);
+const SETUP_CHECKLIST_AUDIT = [
+  { field: 'addPatientCrystal', byKey: 'addPatientCrystalBy', atKey: 'addPatientCrystalAt', byLabel: 'Add Patient Crystal By', atLabel: 'Add Patient Crystal At' },
+  { field: 'schedulePatientCrystal', byKey: 'schedulePatientCrystalBy', atKey: 'schedulePatientCrystalAt', byLabel: 'Schedule Patient Crystal By', atLabel: 'Schedule Patient Crystal At' },
+  { field: 'sendInitialEmail', byKey: 'sendInitialEmailBy', atKey: 'sendInitialEmailAt', byLabel: 'Send Initial Email By', atLabel: 'Send Initial Email At' }
+];
 
 function setupState(rec) {
   const done = ['addPatientCrystal', 'schedulePatientCrystal', 'sendInitialEmail'].every(k => normalizeHeader(rec[k]) === 'yes');
@@ -99,7 +127,7 @@ function setupPayloadFromInitial(formData) {
   };
 }
 
-function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, queueWrite }) {
+function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, queueWrite, userSession }) {
   async function backupSetupWorkbook() {
     return createWorkbookBackup(paths.setupWorkbookPath(), paths.setupBackupsDir(), 'New_Patient_Setup');
   }
@@ -294,6 +322,7 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
   async function appendSetupRecord(data) {
     const targetPath = paths.setupWorkbookPath();
     return WorkbookIO.withFileLock(targetPath, async () => {
+      const actor = resolveAuditActor(userSession);
       const { wb, ws, headerMap, filePath, fileHash, migratedColumns } = await loadSetupWorkbook({ forWrite: true });
       // Prevent accidental duplicates when a save is retried, without falsely merging
       // patients who share a name or have missing dates of birth.
@@ -309,6 +338,7 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
         const r = matches[0].row;
         // An older setup record may have been created before the scheduling date was captured.
         // When it is saved again from a newly completed Initial Contact, capture today's confirmation.
+        // Never overwrite Created By / Created At or checklist audit columns on deduplicated retries.
         let updated = false;
         const onCell = ws.getCell(r, headerMap['Scheduled On']);
         if (onCell && !hasValue(onCell.value)) {
@@ -356,15 +386,27 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
           signature: SetupFormStore.setupFormSignature(savedRec)
         };
       }
-      if (!data.scheduledOn) data = { ...data, scheduledOn: localTodayISO() };
-      if (!data.amblyopiaStrabismus) data = { ...data, amblyopiaStrabismus: isAmblyopiaStrabismus(data) };
+      const cleanData = { ...(data || {}) };
+      for (const k of SETUP_AUDIT_KEYS) delete cleanData[k];
+      if (!cleanData.scheduledOn) cleanData.scheduledOn = localTodayISO();
+      if (!cleanData.amblyopiaStrabismus) cleanData.amblyopiaStrabismus = isAmblyopiaStrabismus(cleanData);
+      if (actor.user) {
+        cleanData.createdBy = actor.user;
+        cleanData.createdAt = actor.at;
+        for (const step of SETUP_CHECKLIST_AUDIT) {
+          if (normalizeHeader(cleanData[step.field]) === 'yes') {
+            cleanData[step.byKey] = actor.user;
+            cleanData[step.atKey] = actor.at;
+          }
+        }
+      }
       let target = ws.rowCount + 1;
       while (target > 2 && !hasValue(ws.getCell(target - 1, headerMap['Patient Name']).value)) target--;
       if (target < 2) target = 2;
       const row = ws.getRow(target);
       for (const f of SETUP_FIELDS) {
         const cell = row.getCell(headerMap[f.label]);
-        let value = data[f.key];
+        let value = cleanData[f.key];
         if (SETUP_DATE_KEYS.has(f.key) && value) { value = toExcelDate(value, false); cell.numFmt = 'mm/dd/yyyy'; }
         else if (f.key === 'age' && hasValue(value)) value = Number(value);
         else value = excelCellValue(value);
@@ -393,6 +435,7 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
   async function updateSetupRecord(rowNumber, data, guardArg) {
     const targetPath = paths.setupWorkbookPath();
     return WorkbookIO.withFileLock(targetPath, async () => {
+      const actor = resolveAuditActor(userSession);
       const guard = WorkbookIO.normalizeGuard(guardArg, data);
       const preMigrationHash = WorkbookIO.fileSha256(targetPath);
       if (guard?.expectedFileHash && preMigrationHash && preMigrationHash !== guard.expectedFileHash) {
@@ -422,13 +465,28 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
         entityLabel: 'New Patient Setup record'
       });
       for (const f of SETUP_FIELDS) {
-        if (!(f.key in data)) continue;
+        if (SETUP_AUDIT_KEYS.has(f.key) || !(f.key in data)) continue;
         const cell = ws.getCell(r, headerMap[f.label]);
         let value = data[f.key];
         if (SETUP_DATE_KEYS.has(f.key) && value) { value = toExcelDate(value, false); cell.numFmt = 'mm/dd/yyyy'; }
         else if (f.key === 'age' && hasValue(value)) value = Number(value);
         else value = excelCellValue(value);
         cell.value = value;
+      }
+      // Track Crystal / Initial Email checklist transitions only when actually changed.
+      for (const step of SETUP_CHECKLIST_AUDIT) {
+        if (!(step.field in data)) continue;
+        const wasYes = normalizeHeader(oldRec[step.field]) === 'yes';
+        const nowYes = normalizeHeader(data[step.field]) === 'yes';
+        if (!wasYes && nowYes) {
+          if (actor.user) {
+            ws.getCell(r, headerMap[step.byLabel]).value = excelCellValue(actor.user);
+            ws.getCell(r, headerMap[step.atLabel]).value = excelCellValue(actor.at);
+          }
+        } else if (wasYes && !nowYes) {
+          ws.getCell(r, headerMap[step.byLabel]).value = null;
+          ws.getCell(r, headerMap[step.atLabel]).value = null;
+        }
       }
       const newRec = setupRowToRecord(ws, headerMap, r, fileHash);
       const oldSig = SetupFormStore.setupFormSignature(oldRec);
