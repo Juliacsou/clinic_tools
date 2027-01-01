@@ -129,6 +129,14 @@ function findLastUsedColumn(ws, options = {}) {
   return lastCol;
 }
 
+function peekCellValue(ws, rowNum, colNum) {
+  if (!ws || typeof ws.findRow !== 'function') return null;
+  const row = ws.findRow(rowNum);
+  if (!row || typeof row.findCell !== 'function') return null;
+  const cell = row.findCell(colNum);
+  return cell ? cell.value : null;
+}
+
 /**
  * Idempotent, strictly append-only header migration for any worksheet.
  * Never reorders, renames, duplicates existing columns, or reuses untitled columns
@@ -141,7 +149,7 @@ function ensureColumnsOnRow(ws, headerRow, headerMap, columnDefs, options = {}) 
   let lastHeaderCol = 0;
 
   for (let c = 1; c <= initialUsedCol; c++) {
-    const label = cleanHeaderLabel(ws.getCell(headerRow, c).value);
+    const label = cleanHeaderLabel(peekCellValue(ws, headerRow, c));
     if (!label) continue;
     if (!map[label]) map[label] = c;
     const norm = normalizeHeaderKey(label);
@@ -151,9 +159,11 @@ function ensureColumnsOnRow(ws, headerRow, headerMap, columnDefs, options = {}) 
 
   let lastCol = initialUsedCol;
   const styleCol = Number(options.styleCol || lastHeaderCol || 1);
-  const sampleStyle = styleCol > 0 && ws.getCell(headerRow, styleCol).style
-    ? ws.getCell(headerRow, styleCol).style
+  const styleRow = typeof ws.findRow === 'function' ? ws.findRow(headerRow) : null;
+  const styleCell = styleRow && typeof styleRow.findCell === 'function' && styleCol > 0
+    ? styleRow.findCell(styleCol)
     : null;
+  const sampleStyle = styleCell && styleCell.style ? styleCell.style : null;
   const added = [];
 
   for (const def of columnDefs || []) {
@@ -191,5 +201,6 @@ module.exports = {
   cleanHeaderLabel,
   normalizeHeaderKey,
   findLastUsedColumn,
+  peekCellValue,
   ensureColumnsOnRow
 };

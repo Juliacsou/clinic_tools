@@ -10,6 +10,7 @@ const {
   resolveAuditActor,
   cleanHeaderLabel,
   findLastUsedColumn,
+  peekCellValue,
   ensureColumnsOnRow
 } = require('./audit-user');
 const {
@@ -110,9 +111,9 @@ function parseReferralFiles(value) {
 
 function buildReferralHeaderMap(ws) {
   const headerMap = {};
-  const maxCol = findLastUsedColumn(ws, { minLastCol: DATA_HEADERS.length });
+  const maxCol = findLastUsedColumn(ws);
   for (let c = 1; c <= maxCol; c++) {
-    const label = cleanHeaderLabel(ws.getCell(1, c).value);
+    const label = cleanHeaderLabel(peekCellValue(ws, 1, c));
     if (label && !headerMap[label]) headerMap[label] = c;
   }
   return headerMap;
@@ -174,9 +175,9 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
     }
     const ws = wb.getWorksheet('Referrals');
     if (!ws) throw new Error("The selected workbook does not contain a 'Referrals' worksheet.");
-    const maxCol = findLastUsedColumn(ws, { minLastCol: DATA_HEADERS.length });
+    const maxCol = findLastUsedColumn(ws);
     const headers = [];
-    for (let c = 1; c <= maxCol; c++) headers.push(ws.getCell(1, c).value);
+    for (let c = 1; c <= maxCol; c++) headers.push(peekCellValue(ws, 1, c));
     const check = WorkbookSettings.validateReferralHeaders(headers, DATA_HEADERS);
     if (!check.ok) {
       const details = [...check.missing, ...check.mismatched].slice(0, 6).join(', ');
@@ -224,7 +225,7 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
     // data, formulas, or extra clinic columns are never overwritten.
     for (let idx = 0; idx < 18; idx++) {
       const header = DATA_HEADERS[idx];
-      const existing = cleanHeaderLabel(ws.getCell(1, idx + 1).value);
+      const existing = cleanHeaderLabel(peekCellValue(ws, 1, idx + 1));
       if (existing !== header) {
         throw new Error('Workbook columns do not match the required Referral Follow-Up template.');
       }
@@ -262,9 +263,9 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
     await wb.xlsx.readFile(filePath);
     const ws = wb.getWorksheet('Referrals');
     if (!ws) throw new Error("The workbook does not contain a 'Referrals' worksheet.");
-    const maxCol = findLastUsedColumn(ws, { minLastCol: DATA_HEADERS.length });
+    const maxCol = findLastUsedColumn(ws);
     const headers = [];
-    for (let c = 1; c <= maxCol; c++) headers.push(ws.getCell(1, c).value);
+    for (let c = 1; c <= maxCol; c++) headers.push(peekCellValue(ws, 1, c));
     const check = WorkbookSettings.validateReferralHeaders(headers, DATA_HEADERS);
     if (!check.ok) {
       throw new Error('Workbook columns do not match the required Referral Follow-Up template.');

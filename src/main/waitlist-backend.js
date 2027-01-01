@@ -5,7 +5,7 @@ const ExcelJS = require('exceljs');
 const ClinicDates = require('../us-dates');
 const WorkbookSettings = require('../workbook-settings');
 const WorkbookIO = require('../workbook-io');
-const { resolveAuditActor, findLastUsedColumn, ensureColumnsOnRow } = require('./audit-user');
+const { resolveAuditActor, findLastUsedColumn, peekCellValue, ensureColumnsOnRow } = require('./audit-user');
 const {
   hasValue,
   serializeDate,
@@ -115,16 +115,17 @@ function resolveWaitlistLayout(ws, cfg) {
   // positions. Testings intentionally has a blank A1, so Date falls back to col 1.
   let headerRow = 1;
   const patientField = cfg.fields.find(f => f.key === 'patientName');
+  const lastUsed = findLastUsedColumn(ws);
   outer: for (let r = 1; r <= Math.min(Math.max(ws.rowCount, 1), 8); r++) {
-    for (let c = 1; c <= Math.min(Math.max(ws.columnCount, 8), 20); c++) {
-      if (waitlistHeaderMatches(ws.getCell(r, c).value, patientField.aliases)) { headerRow = r; break outer; }
+    for (let c = 1; c <= Math.min(Math.max(lastUsed, 8), 20); c++) {
+      if (waitlistHeaderMatches(peekCellValue(ws, r, c), patientField.aliases)) { headerRow = r; break outer; }
     }
   }
-  const maxScan = findLastUsedColumn(ws, { minLastCol: 40 });
+  const maxScan = Math.max(lastUsed, 1);
   const fields = cfg.fields.map(f => {
     let col = null;
     for (let c = 1; c <= maxScan; c++) {
-      if (waitlistHeaderMatches(ws.getCell(headerRow, c).value, f.aliases)) { col = c; break; }
+      if (waitlistHeaderMatches(peekCellValue(ws, headerRow, c), f.aliases)) { col = c; break; }
     }
     if (!col) col = f.fallbackCol;
     return { ...f, col };
@@ -133,7 +134,7 @@ function resolveWaitlistLayout(ws, cfg) {
   for (const af of WAITLIST_AUDIT_COLUMNS) {
     let col = null;
     for (let c = 1; c <= maxScan; c++) {
-      if (waitlistHeaderMatches(ws.getCell(headerRow, c).value, af.aliases)) { col = c; break; }
+      if (waitlistHeaderMatches(peekCellValue(ws, headerRow, c), af.aliases)) { col = c; break; }
     }
     auditCols[af.key] = col;
   }
