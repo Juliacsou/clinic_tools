@@ -226,7 +226,7 @@ function registerCancellationsBackend({ ipcMain, dialog, shell, getMainWindow, p
         cleanData.createdBy = actor.user;
         cleanData.createdAt = actor.at;
         for (const n of [1, 2, 3]) {
-          if (hasValue(cleanData[`attempt${n}At`]) || hasValue(cleanData[`attempt${n}Comment`])) {
+          if (hasValue(cleanData[`attempt${n}At`])) {
             cleanData[`attempt${n}By`] = actor.user;
             cleanData[`attempt${n}RecordedAt`] = actor.at;
           }
@@ -333,18 +333,19 @@ function registerCancellationsBackend({ ipcMain, dialog, shell, getMainWindow, p
         }
       }
 
-      // Track contact attempt changes and Will Not Reschedule transition only when actually changed.
+      // Preserve original contact attempt authorship when editing comments or details;
+      // only stamp on a newly recorded attempt and clear on deliberate removal.
       for (const n of [1, 2, 3]) {
         const prevAt = String(original[`attempt${n}At`] || '').trim();
         const nextAt = String(merged[`attempt${n}At`] || '').trim();
-        const prevCm = String(original[`attempt${n}Comment`] || '').trim();
-        const nextCm = String(merged[`attempt${n}Comment`] || '').trim();
-        if (!nextAt && !nextCm) {
-          if (prevAt || prevCm) {
+        const prevHas = Boolean(prevAt);
+        const nextHas = Boolean(nextAt);
+        if (!nextHas) {
+          if (prevHas) {
             merged[`attempt${n}By`] = '';
             merged[`attempt${n}RecordedAt`] = '';
           }
-        } else if (nextAt !== prevAt || nextCm !== prevCm) {
+        } else if (!prevHas) {
           if (actor.user) {
             merged[`attempt${n}By`] = actor.user;
             merged[`attempt${n}RecordedAt`] = actor.at;

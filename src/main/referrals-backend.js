@@ -122,13 +122,13 @@ function applyReferralAuditTransitions(ws, headerMap, r, prevRec, nextRec, actor
   for (const prefix of ['1st', '2nd', '3rd']) {
     const prevDt = String(prevRec[`${prefix} Contact - Date/Time`] || '').trim();
     const nextDt = String(nextRec[`${prefix} Contact - Date/Time`] || '').trim();
-    const prevComment = String(prevRec[`${prefix} Contact - Comment`] || '').trim();
-    const nextComment = String(nextRec[`${prefix} Contact - Comment`] || '').trim();
     const byLabel = `${prefix} Contact By`;
     const atLabel = `${prefix} Contact Recorded At`;
-    if (!nextDt && !nextComment) {
-      if (prevDt || prevComment) clearReferralAuditPair(ws, headerMap, r, byLabel, atLabel);
-    } else if (nextDt !== prevDt || nextComment !== prevComment) {
+    const prevHas = Boolean(prevDt);
+    const nextHas = Boolean(nextDt);
+    if (!nextHas) {
+      if (prevHas) clearReferralAuditPair(ws, headerMap, r, byLabel, atLabel);
+    } else if (!prevHas) {
       setReferralAuditPair(ws, headerMap, r, byLabel, atLabel, actor);
     }
   }
@@ -142,7 +142,7 @@ function applyReferralAuditTransitions(ws, headerMap, r, prevRec, nextRec, actor
     const nextVal = String(nextRec[field] || '').trim();
     if (!nextVal) {
       if (prevVal) clearReferralAuditPair(ws, headerMap, r, byLabel, atLabel);
-    } else if (nextVal !== prevVal) {
+    } else if (!prevVal) {
       setReferralAuditPair(ws, headerMap, r, byLabel, atLabel, actor);
     }
   }
