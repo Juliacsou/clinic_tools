@@ -287,13 +287,13 @@ function registerWaitlistBackend({ ipcMain, dialog, shell, getMainWindow, paths,
     });
   }
 
-  async function addWaitlistRecord(section, data) {
+  async function addWaitlistRecord(section, data, actorArg) {
+    const actor = resolveAuditActor(userSession, actorArg);
     section = normalizeWaitlistSection(section);
     const baseCfg = WAITLIST_SHEETS[section];
     const st = readWaitlistSettings();
     if (!st?.workbookPath) throw new Error('Connect the existing Current Waitlist Excel workbook before adding a patient.');
     return WorkbookIO.withFileLock(st.workbookPath, async () => {
-      const actor = resolveAuditActor(userSession);
       const name = String(data.patientName || '').trim();
       if (!name) throw new Error('Patient Name is required.');
       const beforeHash = WorkbookIO.fileSha256(st.workbookPath);
@@ -527,7 +527,10 @@ function registerWaitlistBackend({ ipcMain, dialog, shell, getMainWindow, paths,
     return { connected: true, workbookPath: filePath, worksheets: Object.values(WAITLIST_SHEETS).map(x => x.worksheet) };
   });
   ipcMain.handle('waitlist:list', async (_, section = 'testings') => listWaitlist(section));
-  ipcMain.handle('waitlist:add', (_, section, data) => queueWrite(() => addWaitlistRecord(section, data)));
+  ipcMain.handle('waitlist:add', async (_, section, data) => {
+    const actor = resolveAuditActor(userSession);
+    return queueWrite(() => addWaitlistRecord(section, data, actor));
+  });
   ipcMain.handle('waitlist:update', (_, section, rowNumber, data, guardArg) => queueWrite(() => updateWaitlistRecord(section, rowNumber, data, guardArg)));
   ipcMain.handle('waitlist:delete', (_, section, rowNumber, guardArg) => queueWrite(() => deleteWaitlistRecord(section, rowNumber, guardArg)));
   ipcMain.handle('waitlist:open-workbook', async () => {

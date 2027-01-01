@@ -212,10 +212,10 @@ function registerIncompleteBackend({ ipcMain, dialog, shell, getMainWindow, path
     });
   }
 
-  async function appendIncompleteRecord(formData, comments = '') {
+  async function appendIncompleteRecord(formData, comments = '', actorArg) {
+    const actor = resolveAuditActor(userSession, actorArg);
     const targetPath = paths.incompleteWorkbookPath();
     return WorkbookIO.withFileLock(targetPath, async () => {
-      const actor = resolveAuditActor(userSession);
       const { wb, ws, headerMap, filePath, fileHash } = await loadIncompleteWorkbook({ forWrite: true });
       const name = String(formData.patientName || '').trim();
       if (!name) throw new Error('Patient Name is required.');
@@ -230,7 +230,7 @@ function registerIncompleteBackend({ ipcMain, dialog, shell, getMainWindow, path
         }
       }
       if (matches.length === 1) {
-        return updateIncompleteRecord(matches[0].row, { formData, comments: comments || matches[0].rec.comments, status: matches[0].rec.status });
+        return updateIncompleteRecord(matches[0].row, { formData, comments: comments || matches[0].rec.comments, status: matches[0].rec.status }, undefined, actor);
       }
       const safeFormData = WorkbookIO.stripSensitivePaymentData(formData);
       const r = ws.rowCount + 1;
@@ -265,10 +265,10 @@ function registerIncompleteBackend({ ipcMain, dialog, shell, getMainWindow, path
     });
   }
 
-  async function updateIncompleteRecord(rowNumber, patch = {}, guardArg) {
+  async function updateIncompleteRecord(rowNumber, patch = {}, guardArg, actorArg) {
+    const actor = resolveAuditActor(userSession, actorArg);
     const targetPath = paths.incompleteWorkbookPath();
     return WorkbookIO.withFileLock(targetPath, async () => {
-      const actor = resolveAuditActor(userSession);
       const { wb, ws, headerMap, filePath, fileHash } = await loadIncompleteWorkbook({ forWrite: true, needFollowUp: patch.followUpNotes !== undefined });
       const r = Number(rowNumber);
       if (!Number.isInteger(r) || r < 2 || r > ws.rowCount || !hasValue(ws.getCell(r, headerMap['Patient Name']).value)) {
@@ -370,8 +370,14 @@ function registerIncompleteBackend({ ipcMain, dialog, shell, getMainWindow, path
   }));
   ipcMain.handle('incomplete:list', async () => listIncompleteRecords());
   ipcMain.handle('incomplete:get', async (_, rowNumber) => getIncompleteRecord(rowNumber));
-  ipcMain.handle('incomplete:add', (_, formData, comments) => queueWrite(() => appendIncompleteRecord(formData, comments)));
-  ipcMain.handle('incomplete:update', (_, rowNumber, patch, guardArg) => queueWrite(() => updateIncompleteRecord(rowNumber, patch, guardArg)));
+  ipcMain.handle('incomplete:add', async (_, formData, comments) => {
+    const actor = resolveAuditActor(userSession);
+    return queueWrite(() => appendIncompleteRecord(formData, comments, actor));
+  });
+  ipcMain.handle('incomplete:update', async (_, rowNumber, patch, guardArg) => {
+    const actor = resolveAuditActor(userSession);
+    return queueWrite(() => updateIncompleteRecord(rowNumber, patch, guardArg, actor));
+  });
   ipcMain.handle('incomplete:delete', (_, rowNumber, guardArg) => queueWrite(() => deleteIncompleteRecord(rowNumber, guardArg)));
   ipcMain.handle('incomplete:open-workbook', async () => {
     const st = paths.incompleteWorkbookState();

@@ -319,10 +319,10 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
     return x.records.find(r => r._row === Number(rowNumber)) || null;
   }
 
-  async function appendSetupRecord(data) {
+  async function appendSetupRecord(data, actorArg) {
+    const actor = resolveAuditActor(userSession, actorArg);
     const targetPath = paths.setupWorkbookPath();
     return WorkbookIO.withFileLock(targetPath, async () => {
-      const actor = resolveAuditActor(userSession);
       const { wb, ws, headerMap, filePath, fileHash, migratedColumns } = await loadSetupWorkbook({ forWrite: true });
       // Prevent accidental duplicates when a save is retried, without falsely merging
       // patients who share a name or have missing dates of birth.
@@ -432,10 +432,10 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
     });
   }
 
-  async function updateSetupRecord(rowNumber, data, guardArg) {
+  async function updateSetupRecord(rowNumber, data, guardArg, actorArg) {
+    const actor = resolveAuditActor(userSession, actorArg);
     const targetPath = paths.setupWorkbookPath();
     return WorkbookIO.withFileLock(targetPath, async () => {
-      const actor = resolveAuditActor(userSession);
       const guard = WorkbookIO.normalizeGuard(guardArg, data);
       const preMigrationHash = WorkbookIO.fileSha256(targetPath);
       if (guard?.expectedFileHash && preMigrationHash && preMigrationHash !== guard.expectedFileHash) {
@@ -695,9 +695,18 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
   }));
   ipcMain.handle('setup:list', async () => listSetupRecords());
   ipcMain.handle('setup:get', async (_, rowNumber) => getSetupRecord(rowNumber));
-  ipcMain.handle('setup:add-from-initial', (_, formData) => queueWrite(() => appendSetupRecord(setupPayloadFromInitial(formData))));
-  ipcMain.handle('setup:add', (_, data) => queueWrite(() => appendSetupRecord(data)));
-  ipcMain.handle('setup:update', (_, rowNumber, data, guardArg) => queueWrite(() => updateSetupRecord(rowNumber, data, guardArg)));
+  ipcMain.handle('setup:add-from-initial', async (_, formData) => {
+    const actor = resolveAuditActor(userSession);
+    return queueWrite(() => appendSetupRecord(setupPayloadFromInitial(formData), actor));
+  });
+  ipcMain.handle('setup:add', async (_, data) => {
+    const actor = resolveAuditActor(userSession);
+    return queueWrite(() => appendSetupRecord(data, actor));
+  });
+  ipcMain.handle('setup:update', async (_, rowNumber, data, guardArg) => {
+    const actor = resolveAuditActor(userSession);
+    return queueWrite(() => updateSetupRecord(rowNumber, data, guardArg, actor));
+  });
   ipcMain.handle('setup:delete', (_, rowNumber, guardArg) => queueWrite(() => deleteSetupRecord(rowNumber, guardArg)));
   ipcMain.handle('setup:open-workbook', async () => {
     const st = paths.setupWorkbookState();

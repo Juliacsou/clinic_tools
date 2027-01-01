@@ -550,45 +550,49 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
     return rowToRecord(row, fileHash, headerMap);
   });
 
-  ipcMain.handle('referrals:create', (_, data) => queueWrite(() => WorkbookIO.withFileLock(paths.workbookPath(), async () => {
+  ipcMain.handle('referrals:create', async (_, data) => {
     const actor = resolveAuditActor(userSession);
-    if (!String(data['Patient Name'] || '').trim()) throw new Error('Patient Name is required.');
-    const { wb, ws, headerMap, filePath, fileHash } = await loadWorkbook({ forWrite: true });
-    const rowNumber = firstAvailableRow(ws);
-    writeRecord(ws, rowNumber, data);
-    if (Array.isArray(data._pdfSourcePaths) && data._pdfSourcePaths.length) {
-      const files = await copyReferralPdfList(data._pdfSourcePaths, rowNumber, data['Patient Name']);
-      ws.getCell(rowNumber, DATA_HEADERS.indexOf('Referral PDF') + 1).value = files.join('||');
-      ws.getCell(rowNumber, DATA_HEADERS.indexOf('Referral PDF') + 1).font = { name: 'Aptos', size: 10, color: { argb: 'FF008000' } };
-    }
-    ws.getCell(rowNumber, DATA_HEADERS.indexOf('Booking Status') + 1).value = '';
-    setReferralAuditPair(ws, headerMap, rowNumber, 'Created By', 'Created At', actor);
-    const createdRec = rowToRecord(ws.getRow(rowNumber), fileHash, headerMap);
-    applyReferralAuditTransitions(ws, headerMap, rowNumber, {}, createdRec, actor);
-    await saveWorkbook(wb, { filePath, beforeHash: fileHash });
-    const moveWarnings = await recycleReferralSources(data._pdfSourcePaths);
-    return { rowNumber, moveWarnings };
-  })));
+    return queueWrite(() => WorkbookIO.withFileLock(paths.workbookPath(), async () => {
+      if (!String(data['Patient Name'] || '').trim()) throw new Error('Patient Name is required.');
+      const { wb, ws, headerMap, filePath, fileHash } = await loadWorkbook({ forWrite: true });
+      const rowNumber = firstAvailableRow(ws);
+      writeRecord(ws, rowNumber, data);
+      if (Array.isArray(data._pdfSourcePaths) && data._pdfSourcePaths.length) {
+        const files = await copyReferralPdfList(data._pdfSourcePaths, rowNumber, data['Patient Name']);
+        ws.getCell(rowNumber, DATA_HEADERS.indexOf('Referral PDF') + 1).value = files.join('||');
+        ws.getCell(rowNumber, DATA_HEADERS.indexOf('Referral PDF') + 1).font = { name: 'Aptos', size: 10, color: { argb: 'FF008000' } };
+      }
+      ws.getCell(rowNumber, DATA_HEADERS.indexOf('Booking Status') + 1).value = '';
+      setReferralAuditPair(ws, headerMap, rowNumber, 'Created By', 'Created At', actor);
+      const createdRec = rowToRecord(ws.getRow(rowNumber), fileHash, headerMap);
+      applyReferralAuditTransitions(ws, headerMap, rowNumber, {}, createdRec, actor);
+      await saveWorkbook(wb, { filePath, beforeHash: fileHash });
+      const moveWarnings = await recycleReferralSources(data._pdfSourcePaths);
+      return { rowNumber, moveWarnings };
+    }));
+  });
 
-  ipcMain.handle('referrals:update', (_, rowNumber, data, guardArg) => queueWrite(() => WorkbookIO.withFileLock(paths.workbookPath(), async () => {
+  ipcMain.handle('referrals:update', async (_, rowNumber, data, guardArg) => {
     const actor = resolveAuditActor(userSession);
-    const { wb, ws, headerMap, filePath, fileHash } = await loadWorkbook({ forWrite: true });
-    const guard = WorkbookIO.normalizeGuard(guardArg, data);
-    const { r, current } = assertReferralRow(ws, rowNumber, fileHash, guard, headerMap);
-    writeRecord(ws, r, data);
-    if (Array.isArray(data._pdfSourcePaths) && data._pdfSourcePaths.length) {
-      const pdfCol = DATA_HEADERS.indexOf('Referral PDF') + 1;
-      const existing = parseReferralFiles(ws.getCell(r, pdfCol).value);
-      const files = await copyReferralPdfList(data._pdfSourcePaths, r, data['Patient Name'], existing);
-      ws.getCell(r, pdfCol).value = files.join('||');
-      ws.getCell(r, pdfCol).font = { name: 'Aptos', size: 10, color: { argb: 'FF008000' } };
-    }
-    const updatedRec = rowToRecord(ws.getRow(r), fileHash, headerMap);
-    applyReferralAuditTransitions(ws, headerMap, r, current, updatedRec, actor);
-    await saveWorkbook(wb, { filePath, beforeHash: fileHash, expectedFileHash: guard?.expectedFileHash });
-    const moveWarnings = await recycleReferralSources(data._pdfSourcePaths);
-    return { rowNumber: r, moveWarnings };
-  })));
+    return queueWrite(() => WorkbookIO.withFileLock(paths.workbookPath(), async () => {
+      const { wb, ws, headerMap, filePath, fileHash } = await loadWorkbook({ forWrite: true });
+      const guard = WorkbookIO.normalizeGuard(guardArg, data);
+      const { r, current } = assertReferralRow(ws, rowNumber, fileHash, guard, headerMap);
+      writeRecord(ws, r, data);
+      if (Array.isArray(data._pdfSourcePaths) && data._pdfSourcePaths.length) {
+        const pdfCol = DATA_HEADERS.indexOf('Referral PDF') + 1;
+        const existing = parseReferralFiles(ws.getCell(r, pdfCol).value);
+        const files = await copyReferralPdfList(data._pdfSourcePaths, r, data['Patient Name'], existing);
+        ws.getCell(r, pdfCol).value = files.join('||');
+        ws.getCell(r, pdfCol).font = { name: 'Aptos', size: 10, color: { argb: 'FF008000' } };
+      }
+      const updatedRec = rowToRecord(ws.getRow(r), fileHash, headerMap);
+      applyReferralAuditTransitions(ws, headerMap, r, current, updatedRec, actor);
+      await saveWorkbook(wb, { filePath, beforeHash: fileHash, expectedFileHash: guard?.expectedFileHash });
+      const moveWarnings = await recycleReferralSources(data._pdfSourcePaths);
+      return { rowNumber: r, moveWarnings };
+    }));
+  });
 
   ipcMain.handle('referrals:attach-pdf', (_, rowNumber, pdfSourcePaths, guardArg) => queueWrite(() => WorkbookIO.withFileLock(paths.workbookPath(), async () => {
     const { wb, ws, headerMap, filePath, fileHash } = await loadWorkbook({ forWrite: true });
@@ -606,44 +610,48 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
     return { rowNumber: r, files, moveWarnings };
   })));
 
-  ipcMain.handle('referrals:add-contact', (_, rowNumber, payload, guardArg) => queueWrite(() => WorkbookIO.withFileLock(paths.workbookPath(), async () => {
+  ipcMain.handle('referrals:add-contact', async (_, rowNumber, payload, guardArg) => {
     const actor = resolveAuditActor(userSession);
-    const attempt = Number(payload.attempt);
-    if (![1, 2, 3].includes(attempt)) throw new Error('Invalid contact attempt.');
-    if (!payload.contact_datetime) throw new Error('Contact date/time is required.');
-    const { wb, ws, headerMap, filePath, fileHash } = await loadWorkbook({ forWrite: true });
-    const guard = WorkbookIO.normalizeGuard(guardArg, payload);
-    const { r, current } = assertReferralRow(ws, rowNumber, fileHash, guard, headerMap);
-    const prefixes = { 1: '1st', 2: '2nd', 3: '3rd' };
-    const prefix = prefixes[attempt];
-    const dtCol = DATA_HEADERS.indexOf(`${prefix} Contact - Date/Time`) + 1;
-    const commentCol = DATA_HEADERS.indexOf(`${prefix} Contact - Comment`) + 1;
-    ws.getCell(r, dtCol).value = toExcelDate(payload.contact_datetime, true);
-    ws.getCell(r, dtCol).numFmt = 'mm/dd/yyyy h:mm AM/PM';
-    ws.getCell(r, commentCol).value = String(payload.comment || '').trim() || null;
-    const updatedRec = rowToRecord(ws.getRow(r), fileHash, headerMap);
-    applyReferralAuditTransitions(ws, headerMap, r, current, updatedRec, actor);
-    await saveWorkbook(wb, { filePath, beforeHash: fileHash, expectedFileHash: guard?.expectedFileHash });
-    return true;
-  })));
+    return queueWrite(() => WorkbookIO.withFileLock(paths.workbookPath(), async () => {
+      const attempt = Number(payload.attempt);
+      if (![1, 2, 3].includes(attempt)) throw new Error('Invalid contact attempt.');
+      if (!payload.contact_datetime) throw new Error('Contact date/time is required.');
+      const { wb, ws, headerMap, filePath, fileHash } = await loadWorkbook({ forWrite: true });
+      const guard = WorkbookIO.normalizeGuard(guardArg, payload);
+      const { r, current } = assertReferralRow(ws, rowNumber, fileHash, guard, headerMap);
+      const prefixes = { 1: '1st', 2: '2nd', 3: '3rd' };
+      const prefix = prefixes[attempt];
+      const dtCol = DATA_HEADERS.indexOf(`${prefix} Contact - Date/Time`) + 1;
+      const commentCol = DATA_HEADERS.indexOf(`${prefix} Contact - Comment`) + 1;
+      ws.getCell(r, dtCol).value = toExcelDate(payload.contact_datetime, true);
+      ws.getCell(r, dtCol).numFmt = 'mm/dd/yyyy h:mm AM/PM';
+      ws.getCell(r, commentCol).value = String(payload.comment || '').trim() || null;
+      const updatedRec = rowToRecord(ws.getRow(r), fileHash, headerMap);
+      applyReferralAuditTransitions(ws, headerMap, r, current, updatedRec, actor);
+      await saveWorkbook(wb, { filePath, beforeHash: fileHash, expectedFileHash: guard?.expectedFileHash });
+      return true;
+    }));
+  });
 
-  ipcMain.handle('referrals:update-next-steps', (_, rowNumber, payload, guardArg) => queueWrite(() => WorkbookIO.withFileLock(paths.workbookPath(), async () => {
+  ipcMain.handle('referrals:update-next-steps', async (_, rowNumber, payload, guardArg) => {
     const actor = resolveAuditActor(userSession);
-    const { wb, ws, headerMap, filePath, fileHash } = await loadWorkbook({ forWrite: true });
-    const guard = WorkbookIO.normalizeGuard(guardArg, payload);
-    const { r, current } = assertReferralRow(ws, rowNumber, fileHash, guard, headerMap);
-    for (const h of ['Call Referring Dr.', 'Letter to Patient', 'Thank You Letter']) {
-      const col = DATA_HEADERS.indexOf(h) + 1;
-      ws.getCell(r, col).value = toExcelDate(payload[h], false);
-      ws.getCell(r, col).numFmt = 'mm/dd/yyyy';
-    }
-    const reasonCol = DATA_HEADERS.indexOf('Reason for Not Booking') + 1;
-    ws.getCell(r, reasonCol).value = String(payload['Reason for Not Booking'] || '').trim() || null;
-    const updatedRec = rowToRecord(ws.getRow(r), fileHash, headerMap);
-    applyReferralAuditTransitions(ws, headerMap, r, current, updatedRec, actor);
-    await saveWorkbook(wb, { filePath, beforeHash: fileHash, expectedFileHash: guard?.expectedFileHash });
-    return true;
-  })));
+    return queueWrite(() => WorkbookIO.withFileLock(paths.workbookPath(), async () => {
+      const { wb, ws, headerMap, filePath, fileHash } = await loadWorkbook({ forWrite: true });
+      const guard = WorkbookIO.normalizeGuard(guardArg, payload);
+      const { r, current } = assertReferralRow(ws, rowNumber, fileHash, guard, headerMap);
+      for (const h of ['Call Referring Dr.', 'Letter to Patient', 'Thank You Letter']) {
+        const col = DATA_HEADERS.indexOf(h) + 1;
+        ws.getCell(r, col).value = toExcelDate(payload[h], false);
+        ws.getCell(r, col).numFmt = 'mm/dd/yyyy';
+      }
+      const reasonCol = DATA_HEADERS.indexOf('Reason for Not Booking') + 1;
+      ws.getCell(r, reasonCol).value = String(payload['Reason for Not Booking'] || '').trim() || null;
+      const updatedRec = rowToRecord(ws.getRow(r), fileHash, headerMap);
+      applyReferralAuditTransitions(ws, headerMap, r, current, updatedRec, actor);
+      await saveWorkbook(wb, { filePath, beforeHash: fileHash, expectedFileHash: guard?.expectedFileHash });
+      return true;
+    }));
+  });
 
   ipcMain.handle('referrals:set-booking-status', (_, rowNumber, status, guardArg) => queueWrite(() => WorkbookIO.withFileLock(paths.workbookPath(), async () => {
     const { wb, ws, headerMap, filePath, fileHash } = await loadWorkbook({ forWrite: true });

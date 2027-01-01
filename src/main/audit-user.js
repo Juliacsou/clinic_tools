@@ -71,9 +71,12 @@ function createSessionUserStore({ nowFn } = {}) {
  * - When userSession is omitted (legacy unit tests without session injection), returns
  *   empty strings and never fabricates a default user.
  */
-function resolveAuditActor(userSession) {
-  if (!userSession) return { user: '', at: '' };
-  return userSession.getAuditStamp();
+function resolveAuditActor(userSession, presetActor) {
+  if (presetActor !== undefined && presetActor !== null) {
+    return Object.isFrozen(presetActor) ? presetActor : Object.freeze({ ...presetActor });
+  }
+  if (!userSession) return Object.freeze({ user: '', at: '' });
+  return Object.freeze(userSession.getAuditStamp());
 }
 
 function cleanHeaderLabel(v) {

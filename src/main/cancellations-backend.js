@@ -192,10 +192,10 @@ function registerCancellationsBackend({ ipcMain, dialog, shell, getMainWindow, p
     }
   }
 
-  async function appendCancellation(data) {
+  async function appendCancellation(data, actorArg) {
+    const actor = resolveAuditActor(userSession, actorArg);
     const filePath = currentCancellationWorkbookPath();
     return WorkbookIO.withFileLock(filePath, async () => {
-      const actor = resolveAuditActor(userSession);
       await ensureCancellationWorkbookSchema(filePath);
       const beforeHash = WorkbookIO.fileSha256(filePath);
       const analysis = await analyzeCancellationWorkbook(filePath);
@@ -249,10 +249,10 @@ function registerCancellationsBackend({ ipcMain, dialog, shell, getMainWindow, p
     });
   }
 
-  async function updateCancellation(rowNumber, data, guardArg) {
+  async function updateCancellation(rowNumber, data, guardArg, actorArg) {
+    const actor = resolveAuditActor(userSession, actorArg);
     const filePath = currentCancellationWorkbookPath();
     return WorkbookIO.withFileLock(filePath, async () => {
-      const actor = resolveAuditActor(userSession);
       const guard = WorkbookIO.normalizeGuard(guardArg, data);
       const preMigrationHash = WorkbookIO.fileSha256(filePath);
       if (guard?.expectedFileHash && preMigrationHash && preMigrationHash !== guard.expectedFileHash) {
@@ -372,10 +372,10 @@ function registerCancellationsBackend({ ipcMain, dialog, shell, getMainWindow, p
     });
   }
 
-  async function addCancellationAttempt(rowNumber, payload, guardArg) {
+  async function addCancellationAttempt(rowNumber, payload, guardArg, actorArg) {
+    const actor = resolveAuditActor(userSession, actorArg);
     const filePath = currentCancellationWorkbookPath();
     return WorkbookIO.withFileLock(filePath, async () => {
-      resolveAuditActor(userSession);
       const guard = WorkbookIO.normalizeGuard(guardArg, payload);
       const record = await getCancellationRecord(rowNumber);
       if (!record) throw new Error('Cancellation record not found.');
@@ -399,7 +399,7 @@ function registerCancellationsBackend({ ipcMain, dialog, shell, getMainWindow, p
       } else {
         patch.followUpStatus = 'Awaiting ' + (attempt + 1) + (attempt === 1 ? 'nd' : 'rd') + ' Contact';
       }
-      return updateCancellation(rowNumber, patch, guard);
+      return updateCancellation(rowNumber, patch, guard, actor);
     });
   }
 
@@ -466,9 +466,18 @@ function registerCancellationsBackend({ ipcMain, dialog, shell, getMainWindow, p
   });
   ipcMain.handle('cancellations:list', async () => listCancellationTracking());
   ipcMain.handle('cancellations:get', async (_, rowNumber) => getCancellationRecord(rowNumber));
-  ipcMain.handle('cancellations:create', (_, data) => queueWrite(() => appendCancellation(data)));
-  ipcMain.handle('cancellations:update', (_, rowNumber, data, guardArg) => queueWrite(() => updateCancellation(rowNumber, data, guardArg)));
-  ipcMain.handle('cancellations:add-contact', (_, rowNumber, payload, guardArg) => queueWrite(() => addCancellationAttempt(rowNumber, payload, guardArg)));
+  ipcMain.handle('cancellations:create', async (_, data) => {
+    const actor = resolveAuditActor(userSession);
+    return queueWrite(() => appendCancellation(data, actor));
+  });
+  ipcMain.handle('cancellations:update', async (_, rowNumber, data, guardArg) => {
+    const actor = resolveAuditActor(userSession);
+    return queueWrite(() => updateCancellation(rowNumber, data, guardArg, actor));
+  });
+  ipcMain.handle('cancellations:add-contact', async (_, rowNumber, payload, guardArg) => {
+    const actor = resolveAuditActor(userSession);
+    return queueWrite(() => addCancellationAttempt(rowNumber, payload, guardArg, actor));
+  });
   ipcMain.handle('cancellations:delete', (_, rowNumber, guardArg) => queueWrite(() => deleteCancellation(rowNumber, guardArg)));
 }
 
