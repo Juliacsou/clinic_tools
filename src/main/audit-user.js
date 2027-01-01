@@ -92,26 +92,65 @@ function normalizeHeaderKey(v) {
   return cleanHeaderLabel(v).toLowerCase().replace(/\s+/g, ' ');
 }
 
+function hasNonDefaultCellStyle(style) {
+  if (!style || typeof style !== 'object') return false;
+  return Boolean(
+    (style.font && Object.keys(style.font).length)
+    || (style.fill && Object.keys(style.fill).length)
+    || (style.border && Object.keys(style.border).length)
+    || (style.alignment && Object.keys(style.alignment).length)
+    || (style.numFmt && style.numFmt !== 'General')
+  );
+}
+
 /**
- * Idempotent, append-only header migration for any worksheet.
- * Never reorders, renames, or duplicates existing columns; always resolves by header text.
+ * Returns the 1-based index of the rightmost column actually used anywhere in the worksheet,
+ * considering ws.columnCount, non-empty values, formulas, and non-default cell formatting.
+ * Guarantees append-only migrations never overwrite untitled data/formula/styled columns.
+ */
+function findLastUsedColumn(ws, options = {}) {
+  let lastCol = Math.max(Number(options.minLastCol || 0), Number(ws && ws.columnCount ? ws.columnCount : 0));
+  if (!ws || typeof ws.eachRow !== 'function') return lastCol;
+  ws.eachRow({ includeEmpty: true }, (row) => {
+    if (row && Number(row.cellCount || 0) > lastCol) {
+      lastCol = Number(row.cellCount);
+    }
+    if (row && typeof row.eachCell === 'function') {
+      row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+        if (colNumber <= lastCol) return;
+        const val = cell.value;
+        const hasVal = val !== null && val !== undefined && (typeof val === 'object' || String(val) !== '');
+        if (hasVal || hasNonDefaultCellStyle(cell.style)) {
+          lastCol = colNumber;
+        }
+      });
+    }
+  });
+  return lastCol;
+}
+
+/**
+ * Idempotent, strictly append-only header migration for any worksheet.
+ * Never reorders, renames, duplicates existing columns, or reuses untitled columns
+ * that already hold data, formulas, or formatting; always appends after the last used column.
  */
 function ensureColumnsOnRow(ws, headerRow, headerMap, columnDefs, options = {}) {
   const map = headerMap || {};
   const normMap = {};
-  let lastCol = Number(options.minLastCol || 0);
-  const scanMax = Math.max(ws.columnCount || 0, lastCol);
+  const initialUsedCol = findLastUsedColumn(ws, options);
+  let lastHeaderCol = 0;
 
-  for (let c = 1; c <= scanMax; c++) {
+  for (let c = 1; c <= initialUsedCol; c++) {
     const label = cleanHeaderLabel(ws.getCell(headerRow, c).value);
     if (!label) continue;
     if (!map[label]) map[label] = c;
     const norm = normalizeHeaderKey(label);
     if (!normMap[norm]) normMap[norm] = c;
-    if (c > lastCol) lastCol = c;
+    if (c > lastHeaderCol) lastHeaderCol = c;
   }
 
-  const styleCol = Number(options.styleCol || lastCol || 1);
+  let lastCol = initialUsedCol;
+  const styleCol = Number(options.styleCol || lastHeaderCol || 1);
   const sampleStyle = styleCol > 0 && ws.getCell(headerRow, styleCol).style
     ? ws.getCell(headerRow, styleCol).style
     : null;
@@ -151,5 +190,6 @@ module.exports = {
   resolveAuditActor,
   cleanHeaderLabel,
   normalizeHeaderKey,
+  findLastUsedColumn,
   ensureColumnsOnRow
 };

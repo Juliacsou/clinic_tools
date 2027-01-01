@@ -6,6 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const ExcelJS = require('exceljs');
 const ClinicDates = require('../us-dates');
+const { findLastUsedColumn } = require('./audit-user');
 
 function normalizeHeader(v) {
   return String(v ?? '').toLowerCase().replace(/\s+/g, ' ').replace(/[“”]/g, '"').trim();
@@ -27,11 +28,12 @@ async function analyzeWorkbookByFieldAliases(filePath, fields) {
   let best = null;
   wb.eachSheet(ws => {
     const maxRows = Math.min(Math.max(ws.rowCount, 1), 80);
+    const maxCol = findLastUsedColumn(ws, { minLastCol: 1 });
     for (let r = 1; r <= maxRows; r++) {
       const row = ws.getRow(r);
       const headers = [];
       const mapping = {};
-      for (let c = 1; c <= Math.max(ws.columnCount, 1); c++) {
+      for (let c = 1; c <= maxCol; c++) {
         let raw = row.getCell(c).value;
         if (raw && typeof raw === 'object' && raw.text) raw = raw.text;
         const text = String(raw ?? '').trim();

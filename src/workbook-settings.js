@@ -83,15 +83,19 @@ function validateReferralHeaders(rowHeaders, expectedHeaders) {
   const missing = [];
   const mismatched = [];
   let matched = 0;
+  const cleaned = (rowHeaders || []).map(cleanHeader);
+  const presentSet = new Set(cleaned.filter(Boolean));
   for (let i = 0; i < expectedHeaders.length; i++) {
     const expected = expectedHeaders[i];
-    const actual = cleanHeader(rowHeaders[i]);
-    if (actual === expected) {
+    if (i < REFERRAL_BASE_COUNT) {
+      const actual = cleaned[i] || '';
+      if (actual === expected) {
+        matched++;
+      } else {
+        missing.push(expected);
+      }
+    } else if (presentSet.has(expected)) {
       matched++;
-    } else if (i < REFERRAL_BASE_COUNT) {
-      missing.push(expected);
-    } else if (actual) {
-      mismatched.push(`${expected} (found "${actual}")`);
     }
   }
   return {

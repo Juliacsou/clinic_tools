@@ -6,7 +6,7 @@ const ExcelJS = require('exceljs');
 const WorkbookSettings = require('../workbook-settings');
 const WorkbookIO = require('../workbook-io');
 const CancellationFlow = require('../v224-workflows');
-const { resolveAuditActor } = require('./audit-user');
+const { resolveAuditActor, findLastUsedColumn, ensureColumnsOnRow } = require('./audit-user');
 const {
   normalizeHeader,
   hasValue,
@@ -115,15 +115,15 @@ function registerCancellationsBackend({ ipcMain, dialog, shell, getMainWindow, p
       const wb = new ExcelJS.Workbook();
       await wb.xlsx.readFile(filePath);
       const ws = wb.getWorksheet(analysis.worksheet);
-      let c = Math.max(ws.columnCount, ...analysis.headers.map(h => h.col), 0);
-      for (const field of missing) {
-        c += 1;
-        const cell = ws.getRow(analysis.headerRow).getCell(c);
-        cell.value = field.label;
-        const sample = ws.getRow(analysis.headerRow).getCell(analysis.mapping.followUpNotes || 1);
-        if (sample.style) cell.style = JSON.parse(JSON.stringify(sample.style));
-        ws.getColumn(c).width = field.key.endsWith('Comment') ? 45 : 24;
-      }
+      const columnDefs = missing.map(field => ({
+        label: field.label,
+        width: field.key.endsWith('Comment') ? 45 : 24
+      }));
+      const mig = ensureColumnsOnRow(ws, analysis.headerRow, {}, columnDefs, {
+        minLastCol: Math.max(...analysis.headers.map(h => h.col), 0),
+        styleCol: analysis.mapping.followUpNotes || 1
+      });
+      if (!mig.changed) return { changed: false, added: [] };
       await WorkbookIO.safeWriteWorkbook(filePath, wb, {
         backupFn: () => backupCancellationWorkbook(filePath),
         beforeHash,
@@ -132,7 +132,8 @@ function registerCancellationsBackend({ ipcMain, dialog, shell, getMainWindow, p
           const checkWs = checkWb.getWorksheet(analysis.worksheet);
           if (!checkWs) throw new Error('Migration verification failed: missing worksheet.');
           const present = new Set();
-          for (let col = 1; col <= checkWs.columnCount; col++) {
+          const checkLastCol = findLastUsedColumn(checkWs);
+          for (let col = 1; col <= checkLastCol; col++) {
             let raw = checkWs.getRow(analysis.headerRow).getCell(col).value;
             if (raw && typeof raw === 'object' && raw.text) raw = raw.text;
             present.add(normalizeHeader(raw));
@@ -141,7 +142,7 @@ function registerCancellationsBackend({ ipcMain, dialog, shell, getMainWindow, p
           if (absent.length) throw new Error('Migration verification failed: ' + absent.map(f => f.label).join(', '));
         }
       });
-      return { changed: true, added: missing.map(f => f.label) };
+      return { changed: true, added: mig.added };
     });
   }
 

@@ -9,6 +9,7 @@ const WorkbookIO = require('../workbook-io');
 const {
   resolveAuditActor,
   cleanHeaderLabel,
+  findLastUsedColumn,
   ensureColumnsOnRow
 } = require('./audit-user');
 const {
@@ -46,6 +47,16 @@ const DATA_HEADERS = [
   'Office Name',
   'Referring Doctor Phone',
   'Amblyopia/Strabismus'
+];
+const REFERRAL_AUX_COLUMNS = [
+  { label: 'Parent Name', width: 24 },
+  { label: 'Phone', width: 18 },
+  { label: 'Email', width: 30 },
+  { label: 'Grade', width: 14 },
+  { label: 'Referring Doctor', width: 24 },
+  { label: 'Office Name', width: 28 },
+  { label: 'Referring Doctor Phone', width: 20 },
+  { label: 'Amblyopia/Strabismus', width: 22 }
 ];
 const REFERRAL_AUDIT_COLUMNS = [
   { label: 'Created By', width: 16 },
@@ -99,7 +110,7 @@ function parseReferralFiles(value) {
 
 function buildReferralHeaderMap(ws) {
   const headerMap = {};
-  const maxCol = Math.max(ws.columnCount || 0, DATA_HEADERS.length);
+  const maxCol = findLastUsedColumn(ws, { minLastCol: DATA_HEADERS.length });
   for (let c = 1; c <= maxCol; c++) {
     const label = cleanHeaderLabel(ws.getCell(1, c).value);
     if (label && !headerMap[label]) headerMap[label] = c;
@@ -163,7 +174,9 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
     }
     const ws = wb.getWorksheet('Referrals');
     if (!ws) throw new Error("The selected workbook does not contain a 'Referrals' worksheet.");
-    const headers = DATA_HEADERS.map((_, i) => ws.getCell(1, i + 1).value);
+    const maxCol = findLastUsedColumn(ws, { minLastCol: DATA_HEADERS.length });
+    const headers = [];
+    for (let c = 1; c <= maxCol; c++) headers.push(ws.getCell(1, c).value);
     const check = WorkbookSettings.validateReferralHeaders(headers, DATA_HEADERS);
     if (!check.ok) {
       const details = [...check.missing, ...check.mismatched].slice(0, 6).join(', ');
@@ -206,32 +219,19 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
   }
 
   function ensureSchema(ws, headerMap) {
-    let changed = false;
-    DATA_HEADERS.forEach((header, idx) => {
-      const cell = ws.getCell(1, idx + 1);
-      const existing = cell.value == null ? '' : String(cell.value).trim();
-      // The original 18 columns are never moved or renamed. New demographic
-      // fields are appended so existing client data remains in place.
-      if (idx < 18 && existing !== header) {
+    // The original 18 columns are never moved or renamed. New demographic and audit
+    // columns are strictly appended after the last actually used column so untitled
+    // data, formulas, or extra clinic columns are never overwritten.
+    for (let idx = 0; idx < 18; idx++) {
+      const header = DATA_HEADERS[idx];
+      const existing = cleanHeaderLabel(ws.getCell(1, idx + 1).value);
+      if (existing !== header) {
         throw new Error('Workbook columns do not match the required Referral Follow-Up template.');
       }
-      if (idx >= 18 && !existing) {
-        cell.value = header;
-        cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF17345C' } };
-        cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
-        const widths = { 'Parent Name': 24, 'Phone': 18, 'Email': 30, 'Grade': 14, 'Referring Doctor': 24, 'Office Name': 28, 'Referring Doctor Phone': 20, 'Amblyopia/Strabismus': 22 };
-        ws.getColumn(idx + 1).width = widths[header] || 20;
-        headerMap[header] = idx + 1;
-        changed = true;
-      } else if (idx >= 18 && existing !== header) {
-        throw new Error('Workbook columns do not match the required Referral Follow-Up template.');
-      } else {
-        headerMap[header] = idx + 1;
-      }
-    });
-    const auditMig = ensureColumnsOnRow(ws, 1, headerMap, REFERRAL_AUDIT_COLUMNS, {
-      minLastCol: DATA_HEADERS.length,
+      headerMap[header] = idx + 1;
+    }
+    const mig = ensureColumnsOnRow(ws, 1, headerMap, [...REFERRAL_AUX_COLUMNS, ...REFERRAL_AUDIT_COLUMNS], {
+      minLastCol: 18,
       styleCol: 1,
       fallbackStyle: {
         font: { bold: true, color: { argb: 'FFFFFFFF' } },
@@ -239,9 +239,13 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
         alignment: { vertical: 'middle', horizontal: 'center', wrapText: true }
       }
     });
-    if (auditMig.changed) changed = true;
-    if (changed) ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: Math.max(ws.rowCount, 2), column: Math.max(DATA_HEADERS.length, auditMig.lastCol) } };
-    return changed;
+    if (mig.changed) {
+      ws.autoFilter = {
+        from: { row: 1, column: 1 },
+        to: { row: Math.max(ws.rowCount, 2), column: Math.max(DATA_HEADERS.length, mig.lastCol) }
+      };
+    }
+    return mig.changed;
   }
 
   async function loadWorkbook({ forWrite = false } = {}) {
@@ -258,7 +262,9 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
     await wb.xlsx.readFile(filePath);
     const ws = wb.getWorksheet('Referrals');
     if (!ws) throw new Error("The workbook does not contain a 'Referrals' worksheet.");
-    const headers = DATA_HEADERS.map((_, i) => ws.getCell(1, i + 1).value);
+    const maxCol = findLastUsedColumn(ws, { minLastCol: DATA_HEADERS.length });
+    const headers = [];
+    for (let c = 1; c <= maxCol; c++) headers.push(ws.getCell(1, c).value);
     const check = WorkbookSettings.validateReferralHeaders(headers, DATA_HEADERS);
     if (!check.ok) {
       throw new Error('Workbook columns do not match the required Referral Follow-Up template.');
@@ -289,7 +295,12 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
   function rowToRecord(row, fileHash = '', headerMap = null) {
     const rec = {};
     DATA_HEADERS.forEach((h, i) => {
-      let v = row.getCell(i + 1).value;
+      const col = (headerMap && headerMap[h]) || (i < 18 ? i + 1 : null);
+      if (!col) {
+        rec[h] = '';
+        return;
+      }
+      let v = row.getCell(col).value;
       if (v && typeof v === 'object' && v.text) v = v.text;
       if (DATE_FIELDS.has(h)) v = serializeDate(v, false);
       if (DATETIME_FIELDS.has(h)) v = serializeDate(v, true);
@@ -333,16 +344,19 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
     return ws.rowCount + 1;
   }
 
-  function writeRecord(ws, rowNumber, data) {
+  function writeRecord(ws, rowNumber, data, headerMap = null) {
+    const map = headerMap || buildReferralHeaderMap(ws);
     const row = ws.getRow(rowNumber);
     DATA_HEADERS.forEach((header, idx) => {
       if (SYSTEM_REFERRAL_HEADERS.has(header)) return;
+      const col = map[header] || (idx < 18 ? idx + 1 : null);
+      if (!col) return;
       let value = data[header];
       if (DATE_FIELDS.has(header)) value = toExcelDate(value, false);
       else if (DATETIME_FIELDS.has(header)) value = toExcelDate(value, true);
       else if (header === 'Age') value = hasValue(value) ? Number(value) : null;
       else value = hasValue(value) ? String(value).trim() : null;
-      const cell = row.getCell(idx + 1);
+      const cell = row.getCell(col);
       cell.value = value;
       cell.alignment = { vertical: 'top', wrapText: true };
       cell.font = { name: 'Aptos', size: 10, color: { argb: 'FF0000FF' } };
@@ -556,7 +570,7 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
       if (!String(data['Patient Name'] || '').trim()) throw new Error('Patient Name is required.');
       const { wb, ws, headerMap, filePath, fileHash } = await loadWorkbook({ forWrite: true });
       const rowNumber = firstAvailableRow(ws);
-      writeRecord(ws, rowNumber, data);
+      writeRecord(ws, rowNumber, data, headerMap);
       if (Array.isArray(data._pdfSourcePaths) && data._pdfSourcePaths.length) {
         const files = await copyReferralPdfList(data._pdfSourcePaths, rowNumber, data['Patient Name']);
         ws.getCell(rowNumber, DATA_HEADERS.indexOf('Referral PDF') + 1).value = files.join('||');
@@ -578,7 +592,7 @@ function registerReferralsBackend({ ipcMain, dialog, shell, getMainWindow, paths
       const { wb, ws, headerMap, filePath, fileHash } = await loadWorkbook({ forWrite: true });
       const guard = WorkbookIO.normalizeGuard(guardArg, data);
       const { r, current } = assertReferralRow(ws, rowNumber, fileHash, guard, headerMap);
-      writeRecord(ws, r, data);
+      writeRecord(ws, r, data, headerMap);
       if (Array.isArray(data._pdfSourcePaths) && data._pdfSourcePaths.length) {
         const pdfCol = DATA_HEADERS.indexOf('Referral PDF') + 1;
         const existing = parseReferralFiles(ws.getCell(r, pdfCol).value);

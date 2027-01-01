@@ -4,7 +4,12 @@ const fs = require('fs');
 const ExcelJS = require('exceljs');
 const WorkbookSettings = require('../workbook-settings');
 const WorkbookIO = require('../workbook-io');
-const { resolveAuditActor, ensureColumnsOnRow } = require('./audit-user');
+const {
+  resolveAuditActor,
+  cleanHeaderLabel,
+  findLastUsedColumn,
+  ensureColumnsOnRow
+} = require('./audit-user');
 const {
   normalizeHeader,
   hasValue,
@@ -38,16 +43,13 @@ function registerIncompleteBackend({ ipcMain, dialog, shell, getMainWindow, path
 
   async function ensureIncompleteAmblyopiaColumn(wb, ws, headerMap) {
     if (headerMap[INCOMPLETE_AMBLYOPIA_HEADER]) return false;
-    let last = 0;
-    for (const k of Object.keys(headerMap)) { if (k) last = Math.max(last, headerMap[k]); }
-    const col = last + 1;
-    const src = ws.getCell(1, headerMap['Form Data JSON'] || headerMap['Comments'] || last);
-    const cell = ws.getCell(1, col);
-    cell.value = INCOMPLETE_AMBLYOPIA_HEADER;
-    if (src && src.style) cell.style = JSON.parse(JSON.stringify(src.style));
-    ws.getColumn(col).width = 22;
+    const mig = ensureColumnsOnRow(ws, 1, headerMap, [{ label: INCOMPLETE_AMBLYOPIA_HEADER, width: 22 }], {
+      styleCol: headerMap['Form Data JSON'] || headerMap['Comments'] || 1
+    });
+    if (!mig.changed) return false;
+    const col = headerMap[INCOMPLETE_AMBLYOPIA_HEADER];
     const jsonCol = headerMap['Form Data JSON'];
-    if (jsonCol) {
+    if (jsonCol && col) {
       for (let r = 2; r <= ws.rowCount; r++) {
         const rowCell = ws.getCell(r, col);
         if (!hasValue(rowCell.value)) {
@@ -60,22 +62,15 @@ function registerIncompleteBackend({ ipcMain, dialog, shell, getMainWindow, path
         }
       }
     }
-    headerMap[INCOMPLETE_AMBLYOPIA_HEADER] = col;
     return true;
   }
 
   function ensureIncompleteFollowUpColumnInMemory(ws, headerMap) {
     if (headerMap[INCOMPLETE_FOLLOWUP_HEADER]) return false;
-    let last = 0;
-    for (const k of Object.keys(headerMap)) { if (k) last = Math.max(last, headerMap[k]); }
-    const col = last + 1;
-    const src = ws.getCell(1, headerMap['Form Data JSON'] || last);
-    const cell = ws.getCell(1, col);
-    cell.value = INCOMPLETE_FOLLOWUP_HEADER;
-    if (src && src.style) cell.style = JSON.parse(JSON.stringify(src.style));
-    ws.getColumn(col).width = 42;
-    headerMap[INCOMPLETE_FOLLOWUP_HEADER] = col;
-    return true;
+    const mig = ensureColumnsOnRow(ws, 1, headerMap, [{ label: INCOMPLETE_FOLLOWUP_HEADER, width: 42 }], {
+      styleCol: headerMap['Form Data JSON'] || headerMap['Comments'] || 1
+    });
+    return mig.changed;
   }
 
   async function analyzeIncompleteWorkbook(filePath) {
@@ -89,7 +84,8 @@ function registerIncompleteBackend({ ipcMain, dialog, shell, getMainWindow, path
     const ws = wb.getWorksheet('Schedule Incomplete') || wb.worksheets[0];
     if (!ws) throw new Error('Schedule Incomplete workbook is missing its worksheet.');
     const headers = [];
-    for (let c = 1; c <= ws.columnCount; c++) headers.push(ws.getCell(1, c).value);
+    const lastCol = findLastUsedColumn(ws);
+    for (let c = 1; c <= lastCol; c++) headers.push(ws.getCell(1, c).value);
     const check = WorkbookSettings.validateIncompleteHeaders(headers, INCOMPLETE_HEADERS);
     if (!check.ok) throw new Error(`Schedule Incomplete workbook is missing required columns: ${check.missing.join(', ')}.`);
     return { worksheet: ws.name, matched: check.matched, total: check.total, required: check.required };
@@ -131,10 +127,11 @@ function registerIncompleteBackend({ ipcMain, dialog, shell, getMainWindow, path
     if (!ws) throw new Error('Schedule Incomplete workbook is missing its worksheet.');
     const headerMap = {};
     const headers = [];
-    for (let c = 1; c <= ws.columnCount; c++) {
-      const label = String(ws.getCell(1, c).value || '').trim();
+    const lastCol = findLastUsedColumn(ws);
+    for (let c = 1; c <= lastCol; c++) {
+      const label = cleanHeaderLabel(ws.getCell(1, c).value);
       headers.push(label);
-      if (label) headerMap[label] = c;
+      if (label && !headerMap[label]) headerMap[label] = c;
     }
     const check = WorkbookSettings.validateIncompleteHeaders(headers, INCOMPLETE_HEADERS);
     if (!check.ok) throw new Error(`Schedule Incomplete workbook is missing columns: ${check.missing.join(', ')}.`);

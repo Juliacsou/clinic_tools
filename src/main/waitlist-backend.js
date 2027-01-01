@@ -5,7 +5,7 @@ const ExcelJS = require('exceljs');
 const ClinicDates = require('../us-dates');
 const WorkbookSettings = require('../workbook-settings');
 const WorkbookIO = require('../workbook-io');
-const { resolveAuditActor, ensureColumnsOnRow } = require('./audit-user');
+const { resolveAuditActor, findLastUsedColumn, ensureColumnsOnRow } = require('./audit-user');
 const {
   hasValue,
   serializeDate,
@@ -120,7 +120,7 @@ function resolveWaitlistLayout(ws, cfg) {
       if (waitlistHeaderMatches(ws.getCell(r, c).value, patientField.aliases)) { headerRow = r; break outer; }
     }
   }
-  const maxScan = Math.max(ws.columnCount || 0, 40);
+  const maxScan = findLastUsedColumn(ws, { minLastCol: 40 });
   const fields = cfg.fields.map(f => {
     let col = null;
     for (let c = 1; c <= maxScan; c++) {

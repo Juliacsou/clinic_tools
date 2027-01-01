@@ -5,7 +5,12 @@ const ExcelJS = require('exceljs');
 const WorkbookSettings = require('../workbook-settings');
 const WorkbookIO = require('../workbook-io');
 const SetupFormStore = require('../setup-form-store');
-const { resolveAuditActor } = require('./audit-user');
+const {
+  resolveAuditActor,
+  cleanHeaderLabel,
+  findLastUsedColumn,
+  ensureColumnsOnRow
+} = require('./audit-user');
 const {
   normalizeHeader,
   hasValue,
@@ -141,31 +146,10 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
       await wb.xlsx.readFile(filePath);
       const ws = wb.getWorksheet('New Patient Setup') || wb.worksheets[0];
       if (!ws) throw new Error('Missing New Patient Setup worksheet.');
-      const existingHeaders = new Set();
       const headerMap = {};
-      let last = 0;
-      for (let c = 1; c <= ws.columnCount; c++) {
-        const val = String(ws.getCell(1, c).value || '').trim();
-        if (val) {
-          existingHeaders.add(val);
-          headerMap[val] = c;
-          last = c;
-        }
-      }
-      const styleSourceCol = last;
-      const addedColumns = [];
-      for (const colDef of SETUP_MIGRATABLE_COLUMNS) {
-        if (existingHeaders.has(colDef.label)) continue;
-        last += 1;
-        ws.getCell(1, last).value = colDef.label;
-        const prevStyle = styleSourceCol ? ws.getCell(1, styleSourceCol).style : null;
-        if (prevStyle) ws.getCell(1, last).style = JSON.parse(JSON.stringify(prevStyle));
-        ws.getColumn(last).width = colDef.width;
-        existingHeaders.add(colDef.label);
-        headerMap[colDef.label] = last;
-        addedColumns.push(colDef.label);
-      }
-      if (!addedColumns.length) return { migrated: false, addedColumns: [] };
+      const mig = ensureColumnsOnRow(ws, 1, headerMap, SETUP_MIGRATABLE_COLUMNS);
+      if (!mig.changed) return { migrated: false, addedColumns: [] };
+      const addedColumns = mig.added;
       const addedSet = new Set(addedColumns);
       const addedAdminFields = SETUP_FIELDS.filter((f) => SETUP_ADMIN_KEYS.includes(f.key) && addedSet.has(f.label));
       if (addedAdminFields.length > 0 && headerMap['Patient Name'] && fs.existsSync(paths.setupFormDataPath())) {
@@ -200,7 +184,8 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
         verify: (check) => {
           const checkWs = check.getWorksheet('New Patient Setup') || check.worksheets[0];
           const checkHeaders = new Set();
-          for (let c = 1; c <= checkWs.columnCount; c++) checkHeaders.add(String(checkWs.getCell(1, c).value || '').trim());
+          const checkLastCol = findLastUsedColumn(checkWs);
+          for (let c = 1; c <= checkLastCol; c++) checkHeaders.add(cleanHeaderLabel(checkWs.getCell(1, c).value));
           for (const colDef of SETUP_MIGRATABLE_COLUMNS) {
             if (!checkHeaders.has(colDef.label)) throw new Error(`${colDef.label} migration verification failed`);
           }
@@ -221,7 +206,8 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
     const ws = wb.getWorksheet('New Patient Setup') || wb.worksheets[0];
     if (!ws) throw new Error('New Patient Setup workbook is missing its worksheet.');
     const headers = [];
-    for (let c = 1; c <= ws.columnCount; c++) headers.push(ws.getCell(1, c).value);
+    const lastCol = findLastUsedColumn(ws);
+    for (let c = 1; c <= lastCol; c++) headers.push(ws.getCell(1, c).value);
     const check = WorkbookSettings.validateSetupHeaders(headers, SETUP_FIELDS.map(f => f.label));
     if (!check.ok) throw new Error(`New Patient Setup workbook is missing required columns: ${check.missing.join(', ')}.`);
     return { worksheet: ws.name, matched: check.matched, total: check.total, required: check.required };
@@ -270,10 +256,11 @@ function registerSetupBackend({ ipcMain, dialog, shell, getMainWindow, paths, qu
     if (!ws) throw new Error('New Patient Setup workbook is missing its worksheet.');
     const headerMap = {};
     const headers = [];
-    for (let c = 1; c <= ws.columnCount; c++) {
-      const label = String(ws.getCell(1, c).value || '').trim();
+    const lastCol = findLastUsedColumn(ws);
+    for (let c = 1; c <= lastCol; c++) {
+      const label = cleanHeaderLabel(ws.getCell(1, c).value);
       headers.push(label);
-      if (label) headerMap[label] = c;
+      if (label && !headerMap[label]) headerMap[label] = c;
     }
     const check = WorkbookSettings.validateSetupHeaders(headers, SETUP_FIELDS.map(f => f.label));
     if (!check.ok) throw new Error(`New Patient Setup workbook is missing columns: ${check.missing.join(', ')}.`);
